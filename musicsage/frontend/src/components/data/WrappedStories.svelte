@@ -259,17 +259,44 @@
     const a = data.listeningAge;
     ctx.textAlign='center';
     ctx.font='600 48px Inter, sans-serif'; ctx.fillStyle='#8888aa';
-    ctx.fillText('Sua idade musical', W/2, 600);
-    ctx.font='900 150px Inter, sans-serif'; ctx.fillStyle='#f59e0b';
-    ctx.fillText(a.label.toUpperCase(), W/2, 810);
-    ctx.font='500 42px Inter, sans-serif'; ctx.fillStyle='#ffffff';
-    const dec = a.decade;
-    ctx.fillText(`Você vive nos anos ${String(dec).slice(2)}${a.runnerUp?` (com pit stops nos anos ${String(a.runnerUp).slice(2)})`:''}`, W/2, 920);
-    ctx.font='400 36px Inter, sans-serif'; ctx.fillStyle='#8888aa';
-    ctx.fillText('baseado nas décadas das faixas que você mais ouviu', W/2, 1000);
+    ctx.fillText('Sua idade musical', W/2, 520);
+    // ano médio ponderado — número real tipo "1998"
+    if (a.weightedYear) {
+      ctx.font='900 200px Inter, sans-serif'; ctx.fillStyle='#f59e0b';
+      ctx.fillText(String(a.weightedYear), W/2, 760);
+      ctx.font='500 40px Inter, sans-serif'; ctx.fillStyle='#ffffff';
+      ctx.fillText('o ano em que sua música nasceu', W/2, 840);
+    } else {
+      ctx.font='900 150px Inter, sans-serif'; ctx.fillStyle='#f59e0b';
+      ctx.fillText(a.label.toUpperCase(), W/2, 760);
+    }
+    // frase de personalidade
+    if (a.phrase) {
+      ctx.font='600 44px Inter, sans-serif'; ctx.fillStyle='#ffffff';
+      let y=980;
+      for (const l of wrapText(ctx, a.phrase, W-180)){ ctx.fillText(l, W/2, y); y+=58; }
+    }
+    // distribuição por década (barras)
+    const top3 = [[a.decade, a.share], [a.runnerUp, a.runnerUpShare]].filter(x=>x[0]);
+    ctx.font='400 34px Inter, sans-serif'; ctx.fillStyle='#8888aa';
+    const baseY=1250;
+    top3.forEach(([dec,sh],i)=>{
+      const by=baseY+i*70;
+      ctx.textAlign='left';
+      ctx.fillText(`anos ${String(dec).slice(2)}`, 140, by);
+      // barra
+      const bw=(sh/100)*(W-420);
+      roundRect(ctx,340,by-32,bw,44,12);
+      ctx.fillStyle= i===0 ? '#f59e0b' : 'rgba(245,158,11,0.4)'; ctx.fill();
+      ctx.textAlign='right';
+      ctx.font='700 34px Inter, sans-serif'; ctx.fillStyle='#ffffff';
+      ctx.fillText(`${sh}%`, 340+bw+20, by);
+      ctx.font='400 34px Inter, sans-serif'; ctx.fillStyle='#8888aa';
+    });
+    ctx.textAlign='center';
   }
 
-  function drawStatus(ctx) {
+function drawStatus(ctx) {
     drawBg(ctx, '#ec4899', '#7c6af5');
     drawBrand(ctx);
     const s = data.soundStatus;
@@ -493,7 +520,12 @@
     });
     ctx.textAlign='center';
     ctx.font='400 30px Inter'; ctx.fillStyle='#5a5a78';
-    ctx.fillText('% = participação nos plays do ano', W/2, y0+6*rowH+40);
+    ctx.fillText('% = participação nos plays do ano', W/2, y0+6*rowH+20);
+    if (data.genrePhrase) {
+      ctx.font='600 40px Inter'; ctx.fillStyle='#22d3ee';
+      let gy=y0+6*rowH+90;
+      for (const l of wrapText(ctx, data.genrePhrase, W-160)){ ctx.fillText(l, W/2, gy); gy+=52; }
+    }
   }
 
 // ── F2: descobertas do ano ─────────────────────────────────────────────

@@ -74,7 +74,8 @@ export class WrappedService {
     const trackAgg = new Map();
     const artistAgg = new Map(); // artistKey → agregado
     const albumAgg = new Map();  // albumKey → { total, playedTracks, plays }
-    const decadeAgg = new Map(); // "1980" → plays
+    const decadeAgg = new Map(); // "1980" → plays*min
+    const yearWeightAgg = new Map(); // 1994 → plays*min (pra média ponderada da idade musical)
     let totalMs = 0;
     let totalPlays = 0;
 
@@ -96,6 +97,7 @@ export class WrappedService {
       if (!trackAgg.has(t.ratingKey)) {
         trackAgg.set(t.ratingKey, {
           ratingKey: t.ratingKey,
+          artistKey,
           title: t.title,
           artist: artistName,
           album: t.parentTitle || "",
@@ -159,8 +161,10 @@ export class WrappedService {
       // Década (idade musical)
       const oy = _yearOf(t.originallyAvailableAt || t.airDate) || _yearOf(t.parentTitle);
       if (oy && oy >= 1900) {
+        const w = plays * Math.max(durationMs / 60000, 1);
         const dec = Math.floor(oy / 10) * 10;
-        decadeAgg.set(dec, (decadeAgg.get(dec) || 0) + plays * Math.max(durationMs / 60000, 1));
+        decadeAgg.set(dec, (decadeAgg.get(dec) || 0) + w);
+        yearWeightAgg.set(oy, (yearWeightAgg.get(oy) || 0) + w);
       }
     }
 
@@ -231,28 +235,47 @@ export class WrappedService {
     } catch { /* sem dateAdded — descobertas ficam vazias */ }
     const discoveries = artistsArr.filter((a) => a.discoveredThisYear).length;
 
-    // ── Top gêneros (tags do Plex por artista, ponderadas por plays) ──
-    // também anexa o gênero principal em cada artista (pro card)
-    const genreAgg = new Map(); // genre → { genre, plays, artists:Set }
-    for (const a of artistsArr) {
-      const gs = genreByArtist.get(a.artistKey);
-      a.genre = gs?.[0] ?? null;
-      for (const g of gs || []) {
-        const e = genreAgg.get(g) || { genre: g, plays: 0, artists: new Set() };
-        e.plays += a.playCount;
-        e.artists.add(a.artist);
-        genreAgg.set(g, e);
-      }
+    // ── Top gêneros — análise da IA (analysisCache: genre/subgenre por faixa),
+    // ponderada por plays. Fallback pra tags do Plex quando faixa não analisada.
+    // gênero por artista = gênero dominante entre suas faixas (pro card)
+    const genreAgg = new Map();      // key → { genre, subgenre|null, plays, minutes, tracks:Set }
+    const artistGenreVotes = new Map(); // artistKey → Map(genreLabel → minutes)
+    const _norm = (s) => (s && s.toLowerCase() !== "unknown" ? s.trim() : null);
+    for (const t of trackAgg.values()) {
+      const cached = this.analysisCache?.get(String(t.ratingKey))?.analysis ?? null;
+      // SÓ análise IA — o fallback pra tag Plex ("Pop/Rock" pra tudo) contaminava
+      const g  = _norm(cached?.genre);
+      const sg = _norm(cached?.subgenre);
+      if (!g && !sg) continue;
+      // label: prefere subgênero quando difere do amplo (mais específico)
+      if (!g) continue; // gênero amplo é a chave da agregação
+      const minutes = (t.durationMs * t.playCount) / 60000;
+      const e = genreAgg.get(g) || { genre: g, topSubgenre: null, plays: 0, minutes: 0, tracks: new Set(), subVotes: new Map() };
+      e.plays += t.playCount;
+      e.minutes += minutes;
+      e.tracks.add(t.ratingKey);
+      if (sg) e.subVotes.set(sg, (e.subVotes.get(sg) || 0) + minutes);
+      genreAgg.set(g, e);
+      // votos pro artista (gênero amplo, pesado por plays — majoridade mais estável)
+      if (!artistGenreVotes.has(t.artistKey)) artistGenreVotes.set(t.artistKey, new Map());
+      const vm = artistGenreVotes.get(t.artistKey);
+      vm.set(g, (vm.get(g) || 0) + t.playCount);
     }
-    const totalGenrePlays = [...genreAgg.values()].reduce((s, g) => s + g.plays, 0) || 1;
+    for (const a of artistsArr) {
+      const vm = artistGenreVotes.get(a.artistKey);
+      if (vm?.size) a.genre = [...vm.entries()].sort((x, y) => y[1] - x[1])[0][0];
+      else a.genre = genreByArtist.get(a.artistKey)?.[0] ?? null; // fallback Plex tag
+    }
+    const totalGenreMinutes = [...genreAgg.values()].reduce((s, g) => s + g.minutes, 0) || 1;
     const topGenres = [...genreAgg.values()]
-      .sort((x, y) => y.plays - x.plays)
+      .sort((x, y) => y.minutes - x.minutes)
       .slice(0, 8)
       .map((g) => ({
         genre: g.genre,
+        topSubgenre: [...(g.subVotes||[]).entries()].sort((x,y)=>y[1]-x[1])[0]?.[0] ?? null,
         plays: g.plays,
-        artists: g.artists.size,
-        share: Math.round((g.plays / totalGenrePlays) * 100),
+        tracks: g.tracks.size,
+        share: Math.round((g.minutes / totalGenreMinutes) * 100),
       }));
     const genresExplored = genreAgg.size;
 
@@ -280,12 +303,27 @@ export class WrappedService {
     // ── Idade musical ──
     let listeningAge = null;
     {
+      // coletar também plays+minutes por ANO exato (yearWeightAgg preenchido no loop)
       const sorted = [...decadeAgg.entries()].sort((x, y) => y[1] - x[1]);
-      if (sorted.length) {
+      const totalW = sorted.reduce((s, e) => s + e[1], 0);
+      if (sorted.length && totalW > 0) {
+        const dom = sorted[0];
+        const domShare = Math.round((dom[1] / totalW) * 100);
+        // ano "real": média ponderada usando yearWeightAgg (peso = plays*minutos)
+        let weightedYear = null;
+        if (yearWeightAgg.size) {
+          const totY = [...yearWeightAgg.values()].reduce((s, v) => s + v, 0);
+          weightedYear = Math.round([...yearWeightAgg.entries()].reduce((s, [y, w]) => s + y * w, 0) / totY);
+        }
+        const eraLabel = _eraPhrase(dom[0], domShare, sorted[1], weightedYear);
         listeningAge = {
-          decade: sorted[0][0],
-          label: `anos ${String(sorted[0][0]).slice(2)}`,
+          decade: dom[0],
+          label: `anos ${String(dom[0]).slice(2)}`,
+          share: domShare,
           runnerUp: sorted[1] ? sorted[1][0] : null,
+          runnerUpShare: sorted[1] ? Math.round((sorted[1][1] / totalW) * 100) : null,
+          weightedYear,
+          phrase: eraLabel,
         };
       }
     }
@@ -315,6 +353,7 @@ export class WrappedService {
       topAlbums: albumsArr,
       topGenres,
       genresExplored,
+      genrePhrase: _genrePhrase(topGenres, genresExplored),
       discoveries,
       receipts: { months, monthly: _monthlyBreakdown(trackAgg, artistAgg, year) },
       introTrack: intro
@@ -458,3 +497,52 @@ function _soundStatus({ totalPlays, uniqueTracks, artistsArr, repeatRate, topArt
 }
 
 export { SOUND_STATUSES };
+
+
+/** Frase de era musical — personalidade baseada na década dominante, share e ano médio. */
+function _eraPhrase(decade, share, runnerUp, weightedYear) {
+  const d = String(decade);
+  const ru = runnerUp ? String(runnerUp[0]) : null;
+  const deep = share >= 50;
+  switch (decade) {
+    case 1960: return deep ? "Coração de Vinil — você vive o auge da psicodelia" : "Alma sessentista com pés no presente";
+    case 1970: return deep ? "Maré Prog — seu compasso parou nos anos 70" : (ru && ru >= 1990 ? "Ponte entre o riff setentista e o digital" : "Riff setentista mora em você");
+    case 1980: return deep ? "Sintetizador é seu idioma nativo" : "Neon nos olhos, choruses no coração";
+    case 1990: return deep ? "Flyer de rave e CD arranhado — anos 2000 nunca te pegaram" : "Geração Generator: alternância total";
+    case 2000: return deep ? "Você é pós-milenio: iPod na veia, riff no sangue" : (weightedYear && weightedYear < 2000 ? "Viagem no tempo: o passado pesa mais que o presente" : "Do MP3 ao streaming sem perder o chão");
+    case 2010: return deep ? "Streaming native — você cresceu junto com o algoritmo" : "Ouvido moderno, sede antiga";
+    case 2020: return "Você ouve o presente como ninguém";
+    default: return "Seu gosto não cabe numa década";
+  }
+}
+
+
+/** Frase de gênero — personalidade baseada no top 3 e na diversidade. */
+function _genrePhrase(topGenres, explored) {
+  if (!topGenres?.length) return null;
+  const g1 = topGenres[0];
+  const g2 = topGenres[1];
+  const g3 = topGenres[2];
+  const diverse = explored >= 15;
+  const dominant = g1.share >= 50;
+  const name1 = g1.topSubgenre || g1.genre;
+  const G = (s) => (s || "").toLowerCase();
+  let core;
+  if (dominant && G(g1.genre).includes("rock")) core = "Guitarra é seu órgão número cinco";
+  else if (dominant && G(g1.genre).includes("metal")) core = "Mosh é seu aerobic: metal o ano inteiro";
+  else if (dominant && (G(g1.genre).includes("mpb") || G(g1.genre).includes("samba") || G(g1.genre).includes("brasil"))) core = "Brasilidade no ouvido: seu coração fala português";
+  else if (dominant && G(g1.genre).includes("eletronic")) core = "Batida é disciplina: o grid manda no seu ano";
+  else if (dominant && G(g1.genre).includes("jazz")) core = "Você ouve nas entrelinhas e nos compassos ímpares";
+  else if (dominant && G(g1.genre).includes("hip")) core = "Flow constante: letra por cima de tudo";
+  else if (dominant) core = `${name1} é mais que gênero no seu ano — é identidade`;
+  else core = `${name1} lidera, mas você não se prende`;
+  const parts = [g2, g3].filter(Boolean).map((g) => g.topSubgenre || g.genre);
+  if (parts.length && !dominant) {
+    return `${core} — ${name1}, ${parts.join(" e ")} dividem seu ano`;
+  }
+  if (g2 && g1.share - (g2.share || 0) < 15) {
+    return `${core} (com ${g2.topSubgenre || g2.genre} colado na cola)`;
+  }
+  if (diverse) return `${core} · ${explored} gêneros explorados`;
+  return core;
+}
