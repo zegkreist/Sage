@@ -121,6 +121,8 @@ export class WrappedService {
           lastPlayedAt: 0,
           topTrack: null,
           playedTrackKeys: new Set(),
+          playedDays: new Set(),   // datas (YYYY-MM-DD) com play — via lastViewedAt
+          albumKeys: new Set(),
         });
       }
       const a = artistAgg.get(artistKey);
@@ -128,6 +130,8 @@ export class WrappedService {
       a.totalMs += plays * durationMs;
       a.firstPlayedAt = Math.min(a.firstPlayedAt, t.lastViewedAt || Infinity);
       a.lastPlayedAt = Math.max(a.lastPlayedAt, t.lastViewedAt || 0);
+      if (t.lastViewedAt) a.playedDays.add(new Date(t.lastViewedAt * 1000).toISOString().slice(0, 10));
+      a.albumKeys.add(albumKey);
       if (!a.playedTrackKeys.has(t.ratingKey)) {
         a.playedTrackKeys.add(t.ratingKey);
         a.distinctTracks += 1;
@@ -169,8 +173,9 @@ export class WrappedService {
         totalMinutes: Math.round((durationMs * t.playCount) / 60000),
       }));
 
-    // ── Cards de artista (listening power) ──
+    // ── Cards de artista (listening power + stats colecionáveis) ──
     const artistsArr = [...artistAgg.values()].map((a) => ({
+      artistKey: a.artistKey,
       artist: a.artist,
       thumb: a.thumb,
       playCount: a.playCount,
@@ -178,6 +183,12 @@ export class WrappedService {
       distinctTracks: a.distinctTracks,
       firstPlayedAt: a.firstPlayedAt === Infinity ? null : a.firstPlayedAt,
       topTrack: a.topTrack,
+      distinctDays: a.playedDays.size,
+      distinctAlbums: a.albumKeys.size,
+      // "rare find": artista adicionado à biblioteca no ano (dateAdded do
+      // artista no Plex — sinal melhor que lastViewedAt, que é a ÚLTIMA play
+      // e marcava todo mundo como "descoberto")
+      discoveredThisYear: false, // preenchido abaixo com dateAdded do artista
     }));
     const maxPlays = Math.max(...artistsArr.map((x) => x.playCount), 1);
     for (const a of artistsArr) {
@@ -185,9 +196,36 @@ export class WrappedService {
       const base = Math.log2(1 + a.playCount) / Math.log2(1 + maxPlays); // 0..1
       const diversity = Math.min(a.distinctTracks / 25, 1); // 25+ faixas distintas = fanático
       a.listeningPower = Math.max(1, Math.round((base * 0.75 + diversity * 0.25) * 1000));
+      // raridade do card: top 3 = "lendária", top 10 = "épica", descoberta = "rara"
+      a.rarity = null; // preenchido após sort
     }
     artistsArr.sort((x, y) => y.playCount - x.playCount);
+    artistsArr.forEach((a, i) => {
+      a.rank = i + 1;
+      a.rarity = i < 3 ? "lendária" : i < 10 ? "épica" : a.discoveredThisYear ? "rara" : "comum";
+    });
     const topArtists = artistsArr.slice(0, 10);
+
+    // dateAdded dos artistas (uma chamada extra, type=8) — define "descoberta"
+    try {
+      const artParams = { type: 8, limit: 3000 };
+      if (userId) artParams.accountID = userId;
+      const artRes = await this.axios.get(
+        `${this.plexUrl}/library/sections/${this._musicKey}/all`,
+        { headers: this._headers, params: artParams }
+      );
+      const addedMap = new Map();
+      for (const a of artRes.data?.MediaContainer?.Metadata || []) {
+        const ts = a.addedAt || 0;
+        if (ts) addedMap.set(String(a.ratingKey), ts);
+      }
+      for (const a of artistsArr) {
+        const ts = addedMap.get(a.artistKey) || 0;
+        a.addedAt = ts || null;
+        a.discoveredThisYear = ts >= yearStart && ts < yearEnd;
+      }
+    } catch { /* sem dateAdded — descobertas ficam vazias */ }
+    const discoveries = artistsArr.filter((a) => a.discoveredThisYear).length;
 
     // ── Top álbuns (≥70% das faixas ou ≥15 faixas) ──
     const albumsArr = [...albumAgg.values()]
@@ -246,6 +284,7 @@ export class WrappedService {
       topTracks,
       topArtists,
       topAlbums: albumsArr,
+      discoveries,
       receipts: { months, monthly: _monthlyBreakdown(trackAgg, artistAgg, year) },
       introTrack: intro
         ? {
@@ -260,8 +299,75 @@ export class WrappedService {
       soundStatus,
     };
 
+    // ── Time Machine: snapshot do ano anterior (top artists/plays resumido) ──
+    try {
+      data.timeMachine = await this._previousYearSnapshot(userId, year, artistsArr);
+    } catch {
+      data.timeMachine = null; // sem dados do ano passado — story é pulado
+    }
+
     this._cache = { key: cacheKey, at: Date.now(), data };
     return data;
+  }
+
+  /**
+   * Time Machine — resumo do ano anterior p/ comparação.
+   * Plex só guarda lastViewedAt (última execução), então a distribuição
+   * por ano passado é aproximada: usa viewCount/lastViewedAt do mesmo
+   * endpoint sem o filtro de ano e compara quem estava "ativo" então.
+   */
+  async _previousYearSnapshot(userId, year, currentArtistsArr) {
+    const prev = year - 1;
+    const prevStart = Math.floor(new Date(Date.UTC(prev, 0, 1)).getTime() / 1000);
+    const prevEnd = Math.floor(new Date(Date.UTC(year, 0, 1)).getTime() / 1000);
+
+    const params = { type: 10, sort: "lastViewedAt:desc", limit: 5000 };
+    if (userId) params.accountID = userId;
+    const res = await this.axios.get(
+      `${this.plexUrl}/library/sections/${this._musicKey}/all`,
+      { headers: this._headers, params }
+    );
+    const all = res.data?.MediaContainer?.Metadata || [];
+    const activeThen = all.filter(
+      (t) => (t.viewCount || 0) > 0 && (t.lastViewedAt || 0) >= prevStart && (t.lastViewedAt || 0) < prevEnd
+    );
+    if (!activeThen.length) return null;
+
+    const agg = new Map();
+    let plays = 0, ms = 0;
+    const decadeAgg = new Map();
+    for (const t of activeThen) {
+      const p = t.viewCount || 0;
+      plays += p;
+      ms += p * (t.duration || 0);
+      const k = String(t.grandparentRatingKey || t.grandparentTitle);
+      const e = agg.get(k) || { artist: t.grandparentTitle, playCount: 0 };
+      e.playCount += p;
+      agg.set(k, e);
+      const oy = _yearOf(t.originallyAvailableAt || t.airDate) || _yearOf(t.parentTitle);
+      if (oy && oy >= 1900) {
+        const dec = Math.floor(oy / 10) * 10;
+        decadeAgg.set(dec, (decadeAgg.get(dec) || 0) + p * Math.max((t.duration || 0) / 60000, 1));
+      }
+    }
+    const top = [...agg.values()].sort((a, b) => b.playCount - a.playCount);
+    const curTop = currentArtistsArr[0]?.artist;
+    const prevTop = top[0]?.artist;
+    const age = [...decadeAgg.entries()].sort((a, b) => b[1] - a[1])[0];
+
+    return {
+      year: prev,
+      summary: {
+        totalMinutes: Math.round(ms / 60000),
+        totalPlays: plays,
+        uniqueArtists: agg.size,
+      },
+      topArtist: prevTop,
+      // "mudou o nº 1": comparação direta entre anos
+      topArtistChanged: !!curTop && !!prevTop && curTop !== prevTop,
+      ageLabel: age ? `anos ${String(age[0]).slice(2)}` : null,
+      top3: top.slice(0, 3).map((t) => t.artist),
+    };
   }
 }
 

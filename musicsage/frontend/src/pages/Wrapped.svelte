@@ -150,6 +150,20 @@
         {/each}
       </div>
     </div>
+
+    {#if wrapped.discoveries}
+      <div class="rounded-2xl border p-4" style="background:#111118;border-color:#1e1e2e">
+        <div class="text-2xs font-semibold uppercase tracking-wider mb-3" style="color:#5a5a78">Descobertas de {YEAR}</div>
+        <div class="text-sm" style="color:#38bdf8">
+          <span class="text-2xl font-black">{wrapped.discoveries}</span>
+          <span class="ml-2" style="color:#5a5a78">novos artistas ·
+          {#each (wrapped.topArtists ?? []).filter(a => a.discoveredThisYear).slice(0,5) as a}
+            <span class="text-white">{a.artist}</span>{a !== wrapped.topArtists.filter(x=>x.discoveredThisYear).slice(0,5).pop() ? ', ' : ''}
+          {/each}
+          </span>
+        </div>
+      </div>
+    {/if}
   {:else}
     <div class="py-16 text-center text-sm" style="color:#5a5a78">Sem dados para {YEAR}</div>
   {/if}

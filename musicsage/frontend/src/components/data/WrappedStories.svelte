@@ -36,9 +36,12 @@
     if (data.listeningAge) s.push('age');
     if (data.soundStatus) s.push('status');
     s.push('artists');
+    if (data.topArtists?.length) s.push('cards');       // F2: cards colecionáveis
     s.push('tracks');
     if (data.topAlbums?.length) s.push('albums');
+    if (data.discoveries && data.discoveries < data.summary.uniqueArtists) s.push('discoveries'); // F2: descobertas (só faz sentido com história prévia na lib)
     s.push('receipts');
+    if (data.timeMachine) s.push('timemachine');         // F2: ano anterior
     s.push('end');
     return s;
   });
@@ -168,9 +171,12 @@
       case 'age':       drawAge(ctx); break;
       case 'status':    drawStatus(ctx); break;
       case 'artists':   await drawTopList(ctx, 'artists'); break;
+      case 'cards':     await drawCards(ctx); break;
       case 'tracks':    await drawTopList(ctx, 'tracks'); break;
       case 'albums':    await drawTopList(ctx, 'albums'); break;
+      case 'discoveries': await drawDiscoveries(ctx); break;
       case 'receipts':  drawReceipts(ctx); break;
+      case 'timemachine': await drawTimeMachine(ctx); break;
       case 'end':       drawEnd(ctx); break;
     }
   }
@@ -370,6 +376,180 @@
     ctx.fillText(`${data.summary.totalPlays} plays · ${data.summary.totalHours} h`, W/2, 920);
     ctx.font='600 40px Inter'; ctx.fillStyle='#1db954';
     ctx.fillText('Compartilhe com o botão abaixo ↓', W/2, 1080);
+  }
+
+  // ── F2: cards colecionáveis (estilo figurinha Pokémon) ─────────────────
+  const RARITY_COLOR = { 'lendária':'#f59e0b', 'épica':'#7c6af5', 'rara':'#38bdf8', 'comum':'#5a5a78' };
+
+  async function drawCards(ctx) {
+    drawBg(ctx, '#f59e0b', '#7c6af5');
+    drawBrand(ctx);
+    ctx.textAlign='center';
+    ctx.font='800 64px Inter'; ctx.fillStyle='#ffffff';
+    ctx.fillText('Seus cards do ano', W/2, 380);
+    ctx.font='400 36px Inter'; ctx.fillStyle='#8888aa';
+    ctx.fillText('top 3 · raridade estilo colecionáveis', W/2, 445);
+
+    const top3 = data.topArtists.slice(0,3);
+    const cw=440, ch=620, gap=40, x0=(W-3*cw-2*gap)/2, y0=540;
+    for (let i=0;i<top3.length;i++) {
+      const a=top3[i];
+      const cx=x0+i*(cw+gap);
+      const rc=RARITY_COLOR[a.rarity]||'#5a5a78';
+      // moldura do card
+      const grad=ctx.createLinearGradient(cx,y0,cx+cw,y0+ch);
+      grad.addColorStop(0,rc+'40'); grad.addColorStop(1,'rgba(255,255,255,0.04)');
+      roundRect(ctx,cx,y0,cw,ch,36);
+      ctx.fillStyle=grad; ctx.fill();
+      roundRect(ctx,cx,y0,cw,ch,36);
+      ctx.strokeStyle=rc; ctx.lineWidth=4; ctx.stroke();
+      // brilho interno duplo (efeito holográfico)
+      roundRect(ctx,cx+10,y0+10,cw-20,ch-20,28);
+      ctx.strokeStyle=rc+'66'; ctx.lineWidth=1.5; ctx.stroke();
+      // banner de raridade
+      roundRect(ctx,cx+cw/2-110,y0-24,220,48,24);
+      ctx.fillStyle=rc; ctx.fill();
+      ctx.font='800 30px Inter'; ctx.fillStyle='#0a0a0f';
+      ctx.fillText(a.rarity.toUpperCase(), cx+cw/2, y0+9);
+      // foto
+      if (a.thumb) {
+        const img=await loadImg(a.thumb);
+        if (img) {
+          ctx.save();
+          roundRect(ctx,cx+30,y0+50,cw-60,300,24); ctx.clip();
+          ctx.drawImage(img,cx+30,y0+50,cw-60,300);
+          ctx.restore();
+        }
+      }
+      // rank chip
+      roundRect(ctx,cx+30,y0+50,90,56,16);
+      ctx.fillStyle='#0a0a0fdd'; ctx.fill();
+      ctx.font='900 36px Inter'; ctx.fillStyle=rc; ctx.textAlign='center';
+      ctx.fillText('#'+a.rank, cx+75, y0+90);
+      // nome
+      ctx.textAlign='center';
+      ctx.font='800 42px Inter'; ctx.fillStyle='#ffffff';
+      ctx.fillText(truncate(ctx,a.artist,16), cx+cw/2, y0+420);
+      // stats
+      ctx.font='500 30px Inter'; ctx.fillStyle='#8888aa';
+      ctx.fillText(`${a.totalMinutes} min · ${a.playCount} plays`, cx+cw/2, y0+468);
+      ctx.font='400 28px Inter'; ctx.fillStyle='#5a5a78';
+      ctx.fillText(`${a.distinctTracks} faixas · ${a.distinctDays} dias`, cx+cw/2, y0+506);
+      // listening power
+      roundRect(ctx,cx+70,y0+530,cw-140,60,30);
+      ctx.fillStyle=rc+'26'; ctx.fill();
+      roundRect(ctx,cx+70,y0+530,cw-140,60,30);
+      ctx.strokeStyle=rc+'88'; ctx.lineWidth=1.5; ctx.stroke();
+      ctx.font='800 34px Inter'; ctx.fillStyle=rc;
+      ctx.fillText(`⚡ ${a.listeningPower}`, cx+cw/2, y0+569);
+    }
+    ctx.textAlign='center';
+    ctx.font='400 32px Inter'; ctx.fillStyle='#5a5a78';
+    ctx.fillText('power = fandom em 1–1000 · log de plays + diversidade', W/2, y0+680);
+  }
+
+  // ── F2: descobertas do ano ─────────────────────────────────────────────
+  async function drawDiscoveries(ctx) {
+    drawBg(ctx, '#38bdf8', '#1db954');
+    drawBrand(ctx);
+    const found = data.topArtists.filter(a=>a.discoveredThisYear).slice(0,6);
+    ctx.textAlign='center';
+    ctx.font='800 68px Inter'; ctx.fillStyle='#ffffff';
+    ctx.fillText('Descobertas de '+year, W/2, 400);
+    ctx.font='900 130px Inter'; ctx.fillStyle='#38bdf8';
+    ctx.fillText(String(data.discoveries), W/2, 580);
+    ctx.font='600 44px Inter'; ctx.fillStyle='#ffffff';
+    ctx.fillText('novos artistas no seu ano', W/2, 650);
+    // grid 2x3
+    const cw=290, ch=380, gapx=30, gapy=30;
+    const cols=3, x0=(W-cols*cw-(cols-1)*gapx)/2, y0=760;
+    for (let i=0;i<Math.min(found.length,6);i++) {
+      const a=found[i];
+      const cx=x0+(i%cols)*(cw+gapx), cy=y0+Math.floor(i/cols)*(ch+gapy);
+      roundRect(ctx,cx,cy,cw,ch,28);
+      ctx.fillStyle='rgba(255,255,255,0.05)'; ctx.fill();
+      roundRect(ctx,cx,cy,cw,ch,28);
+      ctx.strokeStyle='#38bdf855'; ctx.lineWidth=2; ctx.stroke();
+      if (a.thumb) {
+        const img=await loadImg(a.thumb);
+        if (img) {
+          ctx.save();
+          roundRect(ctx,cx+25,cy+25,cw-50,220,20); ctx.clip();
+          ctx.drawImage(img,cx+25,cy+25,cw-50,220);
+          ctx.restore();
+        }
+      }
+      ctx.font='700 34px Inter'; ctx.fillStyle='#ffffff'; ctx.textAlign='center';
+      ctx.fillText(truncate(ctx,a.artist,14), cx+cw/2, cy+295);
+      ctx.font='400 26px Inter'; ctx.fillStyle='#38bdf8';
+      ctx.fillText(`${a.playCount} plays`, cx+cw/2, cy+335);
+    }
+    ctx.textAlign='center';
+    ctx.font='400 32px Inter'; ctx.fillStyle='#5a5a78';
+    ctx.fillText('artistas cujo primeiro play foi em '+year, W/2, y0+2*(ch+gapy)+30);
+  }
+
+  // ── F2: Time Machine (ano anterior) ────────────────────────────────────
+  async function drawTimeMachine(ctx) {
+    const tm = data.timeMachine;
+    drawBg(ctx, '#7c6af5', '#38bdf8');
+    drawBrand(ctx);
+    ctx.textAlign='center';
+    ctx.font='800 64px Inter'; ctx.fillStyle='#ffffff';
+    ctx.fillText('Time Machine', W/2, 400);
+    ctx.font='500 40px Inter'; ctx.fillStyle='#8888aa';
+    ctx.fillText(`${tm.year} → ${year}`, W/2, 470);
+
+    // comparação lado a lado
+    const prev=data.timeMachine, cur=data.summary;
+    const rows=[
+      ['Horas', `${Math.round(prev.summary.totalMinutes/60)}`, `${cur.totalHours}`, '#7c6af5'],
+      ['Plays', shortFmt(prev.summary.totalPlays), shortFmt(cur.totalPlays), '#1db954'],
+      ['Artistas', shortFmt(prev.summary.uniqueArtists), shortFmt(cur.uniqueArtists), '#38bdf8'],
+    ];
+    const boxW=380, bx1=(W-2*boxW-60)/2, bx2=bx1+boxW+60, by=560, bh=340;
+    // caixas
+    for (const [bx,label,accent] of [[bx1,String(tm.year),'#5a5a78'],[bx2,String(year),'#7c6af5']]) {
+      roundRect(ctx,bx,by,boxW,bh,32);
+      ctx.fillStyle='rgba(255,255,255,0.04)'; ctx.fill();
+      roundRect(ctx,bx,by,boxW,bh,32);
+      ctx.strokeStyle=accent+'66'; ctx.lineWidth=2; ctx.stroke();
+      ctx.font='800 48px Inter'; ctx.fillStyle=accent;
+      ctx.fillText(label, bx+boxW/2, by+70);
+    }
+    rows.forEach(([l,pv,cvc,color],i)=>{
+      const ry=by+130+i*70;
+      ctx.font='400 32px Inter'; ctx.fillStyle='#5a5a78'; ctx.textAlign='center';
+      ctx.fillText(l, bx1+60, ry);
+      ctx.font='700 38px Inter'; ctx.fillStyle='#aaa';
+      ctx.fillText(pv, bx1+boxW/2+30, ry);
+      ctx.font='700 38px Inter'; ctx.fillStyle=color;
+      ctx.fillText(cvc, bx2+boxW/2+30, ry);
+    });
+
+    // destaques narrativos
+    let msg=[];
+    if (tm.topArtistChanged && cur && data.topArtists[0]) {
+      msg.push(`Seu nº 1 mudou: ${tm.topArtist} (${tm.year}) → ${data.topArtists[0].artist} (${year})`);
+    } else if (data.topArtists[0] && tm.topArtist) {
+      msg.push(`${tm.topArtist} segue no topo desde ${tm.year}`);
+    }
+    if (tm.ageLabel && data.listeningAge && tm.ageLabel!==data.listeningAge.label) {
+      msg.push(`Sua idade musical mudou de ${tm.ageLabel} para ${data.listeningAge.label}`);
+    }
+    ctx.font='600 40px Inter'; ctx.fillStyle='#ffffff';
+    let my=1030;
+    for (const m of msg.slice(0,2)) {
+      const lines=wrapText(ctx,m,W-200);
+      for (const l of lines){ ctx.fillText(l,W/2,my); my+=56; }
+      my+=24;
+    }
+
+    // top 3 do ano passado
+    ctx.font='600 36px Inter'; ctx.fillStyle='#8888aa';
+    ctx.fillText(`Top 3 de ${tm.year}`, W/2, my+40);
+    ctx.font='500 40px Inter'; ctx.fillStyle='#aaa';
+    tm.top3.forEach((a,i)=>{ ctx.fillText(`${i+1}. ${a}`, W/2, my+100+i*56); });
   }
 
   // ── Compartilhar (Web Share → Instagram/WhatsApp nativo no celular) ──────
