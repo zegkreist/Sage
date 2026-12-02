@@ -10,6 +10,8 @@
     'downloads':        'Downloads',
     'logs':             'Logs',
     'plex-status':      'Conexão Plex',
+    'rewind':           'Retrospectiva',
+    'wrapped':          `Wrapped ${new Date().getFullYear()}`,
   };
 </script>
 
