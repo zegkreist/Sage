@@ -599,7 +599,6 @@
   function onCanvasMount(node) {
     canvas = node;
     renderCurrent();
-    return { destroy(){ canvas=null; } };
   }
 
   // re-render quando idx muda + reinicia timer
@@ -649,7 +648,7 @@
 
       <div class="relative" style="border-radius:18px;overflow:hidden;box-shadow:0 30px 100px rgba(0,0,0,0.95)">
         <canvas
-          bind:this={onCanvasMount}
+          bind:this={canvas}
           width={W}
           height={H}
           style="width:min(92vw, calc(88vh * 0.5625));aspect-ratio:9/16;display:block"
