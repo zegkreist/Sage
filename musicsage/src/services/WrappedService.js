@@ -207,6 +207,8 @@ export class WrappedService {
     const topArtists = artistsArr.slice(0, 10);
 
     // dateAdded dos artistas (uma chamada extra, type=8) — define "descoberta"
+    const addedMap = new Map();
+    const genreByArtist = new Map();
     try {
       const artParams = { type: 8, limit: 3000 };
       if (userId) artParams.accountID = userId;
@@ -214,10 +216,12 @@ export class WrappedService {
         `${this.plexUrl}/library/sections/${this._musicKey}/all`,
         { headers: this._headers, params: artParams }
       );
-      const addedMap = new Map();
       for (const a of artRes.data?.MediaContainer?.Metadata || []) {
         const ts = a.addedAt || 0;
         if (ts) addedMap.set(String(a.ratingKey), ts);
+        // gênero (tags do Plex no artista) — pra cards e story de gêneros
+        const g = (a.Genre || []).map((x) => x.tag).filter(Boolean);
+        if (g.length) genreByArtist.set(String(a.ratingKey), g);
       }
       for (const a of artistsArr) {
         const ts = addedMap.get(a.artistKey) || 0;
@@ -226,6 +230,31 @@ export class WrappedService {
       }
     } catch { /* sem dateAdded — descobertas ficam vazias */ }
     const discoveries = artistsArr.filter((a) => a.discoveredThisYear).length;
+
+    // ── Top gêneros (tags do Plex por artista, ponderadas por plays) ──
+    // também anexa o gênero principal em cada artista (pro card)
+    const genreAgg = new Map(); // genre → { genre, plays, artists:Set }
+    for (const a of artistsArr) {
+      const gs = genreByArtist.get(a.artistKey);
+      a.genre = gs?.[0] ?? null;
+      for (const g of gs || []) {
+        const e = genreAgg.get(g) || { genre: g, plays: 0, artists: new Set() };
+        e.plays += a.playCount;
+        e.artists.add(a.artist);
+        genreAgg.set(g, e);
+      }
+    }
+    const totalGenrePlays = [...genreAgg.values()].reduce((s, g) => s + g.plays, 0) || 1;
+    const topGenres = [...genreAgg.values()]
+      .sort((x, y) => y.plays - x.plays)
+      .slice(0, 8)
+      .map((g) => ({
+        genre: g.genre,
+        plays: g.plays,
+        artists: g.artists.size,
+        share: Math.round((g.plays / totalGenrePlays) * 100),
+      }));
+    const genresExplored = genreAgg.size;
 
     // ── Top álbuns (≥70% das faixas ou ≥15 faixas) ──
     const albumsArr = [...albumAgg.values()]
@@ -284,6 +313,8 @@ export class WrappedService {
       topTracks,
       topArtists,
       topAlbums: albumsArr,
+      topGenres,
+      genresExplored,
       discoveries,
       receipts: { months, monthly: _monthlyBreakdown(trackAgg, artistAgg, year) },
       introTrack: intro

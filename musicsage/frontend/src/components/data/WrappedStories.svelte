@@ -38,6 +38,7 @@
     s.push('artists');
     if (data.topArtists?.length) s.push('cards');       // F2: cards colecionáveis
     s.push('tracks');
+    if (data.topGenres?.length) s.push('genres');        // F2b: top gêneros
     if (data.topAlbums?.length) s.push('albums');
     if (data.discoveries && data.discoveries < data.summary.uniqueArtists) s.push('discoveries'); // F2: descobertas (só faz sentido com história prévia na lib)
     s.push('receipts');
@@ -173,6 +174,7 @@
       case 'artists':   await drawTopList(ctx, 'artists'); break;
       case 'cards':     await drawCards(ctx); break;
       case 'tracks':    await drawTopList(ctx, 'tracks'); break;
+      case 'genres':    await drawGenres(ctx); break;
       case 'albums':    await drawTopList(ctx, 'albums'); break;
       case 'discoveries': await drawDiscoveries(ctx); break;
       case 'receipts':  drawReceipts(ctx); break;
@@ -244,7 +246,7 @@
       }
     }
     ctx.font='800 76px Inter, sans-serif'; ctx.fillStyle='#ffffff';
-    ctx.fillText(truncate(ctx,t.title,20), W/2, 1330);
+    ctx.fillText(truncate(ctx,t.title,900), W/2, 1330);
     ctx.font='500 48px Inter, sans-serif'; ctx.fillStyle='#1db954';
     ctx.fillText(t.artist, W/2, 1400);
     ctx.font='400 40px Inter, sans-serif'; ctx.fillStyle='#8888aa';
@@ -286,7 +288,7 @@
 
   async function drawTopList(ctx, kind) {
     const conf = {
-      artists: { title:'Seus artistas do ano', items: data.topArtists.map(a=>({name:a.artist, count:a.playCount, thumb:a.thumb, sub:`${a.totalMinutes} min · power ${a.listeningPower}`})), color:'#7c6af5', label:'plays' },
+      artists: { title:'Seus artistas do ano', items: data.topArtists.map(a=>({name:a.artist, count:a.playCount, thumb:a.thumb, sub:a.genre ? `${a.genre} · ${a.totalMinutes} min` : `${a.totalMinutes} min`})), color:'#7c6af5', label:'plays' },
       tracks:  { title:'Suas faixas do ano',   items: data.topTracks.map(t=>({name:t.title, count:t.playCount, thumb:t.thumb, sub:t.artist})), color:'#1db954', label:'plays' },
       albums:  { title:'Seus álbuns do ano',   items: data.topAlbums.map(a=>({name:a.title, count:a.playCount, thumb:a.thumb, sub:`${a.artist} · ${a.tracksPlayed}/${a.tracksTotal} faixas`})), color:'#f59e0b', label:'plays' },
     }[kind];
@@ -321,9 +323,9 @@
       }
       ctx.textAlign='left';
       ctx.font='700 44px Inter'; ctx.fillStyle='#ffffff';
-      ctx.fillText(truncate(ctx,it.name,20), x0+280, ry+80);
+      ctx.fillText(truncate(ctx,it.name,460), x0+280, ry+80);
       ctx.font='400 32px Inter'; ctx.fillStyle='#8888aa';
-      ctx.fillText(truncate(ctx,it.sub||'',30), x0+280, ry+128);
+      ctx.fillText(truncate(ctx,it.sub||'',460), x0+280, ry+128);
       ctx.font='700 36px Inter'; ctx.textAlign='right'; ctx.fillStyle=conf.color;
       ctx.fillText(shortFmt(it.count), x0+w-40, ry+100);
     }
@@ -381,74 +383,120 @@
   // ── F2: cards colecionáveis (estilo figurinha Pokémon) ─────────────────
   const RARITY_COLOR = { 'lendária':'#f59e0b', 'épica':'#7c6af5', 'rara':'#38bdf8', 'comum':'#5a5a78' };
 
-  async function drawCards(ctx) {
+    async function drawCards(ctx) {
     drawBg(ctx, '#f59e0b', '#7c6af5');
     drawBrand(ctx);
     ctx.textAlign='center';
     ctx.font='800 64px Inter'; ctx.fillStyle='#ffffff';
-    ctx.fillText('Seus cards do ano', W/2, 380);
+    ctx.fillText('Seus cards do ano', W/2, 330);
     ctx.font='400 36px Inter'; ctx.fillStyle='#8888aa';
-    ctx.fillText('top 3 · raridade estilo colecionáveis', W/2, 445);
+    ctx.fillText('top 3 · raridade estilo colecionáveis', W/2, 395);
 
     const top3 = data.topArtists.slice(0,3);
-    const cw=440, ch=620, gap=40, x0=(W-3*cw-2*gap)/2, y0=540;
+    // layout vertical: um card grande por vez não; 3 colunas de 313px cabem
+    const cw=313, ch=640, gap=25, x0=(W-3*cw-2*gap)/2, y0=470;
     for (let i=0;i<top3.length;i++) {
       const a=top3[i];
       const cx=x0+i*(cw+gap);
       const rc=RARITY_COLOR[a.rarity]||'#5a5a78';
-      // moldura do card
       const grad=ctx.createLinearGradient(cx,y0,cx+cw,y0+ch);
       grad.addColorStop(0,rc+'40'); grad.addColorStop(1,'rgba(255,255,255,0.04)');
-      roundRect(ctx,cx,y0,cw,ch,36);
+      roundRect(ctx,cx,y0,cw,ch,30);
       ctx.fillStyle=grad; ctx.fill();
-      roundRect(ctx,cx,y0,cw,ch,36);
+      roundRect(ctx,cx,y0,cw,ch,30);
       ctx.strokeStyle=rc; ctx.lineWidth=4; ctx.stroke();
-      // brilho interno duplo (efeito holográfico)
-      roundRect(ctx,cx+10,y0+10,cw-20,ch-20,28);
-      ctx.strokeStyle=rc+'66'; ctx.lineWidth=1.5; ctx.stroke();
-      // banner de raridade
-      roundRect(ctx,cx+cw/2-110,y0-24,220,48,24);
+      // banner de raridade (sobre a borda superior)
+      roundRect(ctx,cx+cw/2-90,y0-20,180,40,20);
       ctx.fillStyle=rc; ctx.fill();
-      ctx.font='800 30px Inter'; ctx.fillStyle='#0a0a0f';
-      ctx.fillText(a.rarity.toUpperCase(), cx+cw/2, y0+9);
-      // foto
+      ctx.font='800 26px Inter'; ctx.fillStyle='#0a0a0f';
+      ctx.fillText(a.rarity.toUpperCase(), cx+cw/2, y0+8);
+      // foto (quadrada, ocupando a largura interna)
+      const pad=20;
       if (a.thumb) {
         const img=await loadImg(a.thumb);
         if (img) {
           ctx.save();
-          roundRect(ctx,cx+30,y0+50,cw-60,300,24); ctx.clip();
-          ctx.drawImage(img,cx+30,y0+50,cw-60,300);
+          roundRect(ctx,cx+pad,y0+40,cw-2*pad,cw-2*pad,20); ctx.clip();
+          ctx.drawImage(img,cx+pad,y0+40,cw-2*pad,cw-2*pad);
           ctx.restore();
+          // rank chip sobre a foto
+          roundRect(ctx,cx+pad+8,y0+48,64,44,12);
+          ctx.fillStyle='rgba(10,10,15,0.87)'; ctx.fill();
+          ctx.font='900 30px Inter'; ctx.fillStyle=rc; ctx.textAlign='center';
+          ctx.fillText('#'+a.rank, cx+pad+8+32, y0+78);
         }
       }
-      // rank chip
-      roundRect(ctx,cx+30,y0+50,90,56,16);
-      ctx.fillStyle='#0a0a0fdd'; ctx.fill();
-      ctx.font='900 36px Inter'; ctx.fillStyle=rc; ctx.textAlign='center';
-      ctx.fillText('#'+a.rank, cx+75, y0+90);
-      // nome
+      // nome (2 linhas se preciso)
       ctx.textAlign='center';
-      ctx.font='800 42px Inter'; ctx.fillStyle='#ffffff';
-      ctx.fillText(truncate(ctx,a.artist,16), cx+cw/2, y0+420);
+      ctx.font='800 34px Inter'; ctx.fillStyle='#ffffff';
+      const nameY=y0+40+(cw-2*pad)+50;
+      const nameLines=wrapText(ctx, a.artist, cw-2*pad-8).slice(0,2);
+      let ny=nameY;
+      for (const l of nameLines){ ctx.fillText(l, cx+cw/2, ny); ny+=40; }
+      // gênero
+      if (a.genre) {
+        ctx.font='600 24px Inter'; ctx.fillStyle=rc;
+        ctx.fillText(truncate(ctx,a.genre,cw-30), cx+cw/2, ny+2);
+      }
       // stats
-      ctx.font='500 30px Inter'; ctx.fillStyle='#8888aa';
-      ctx.fillText(`${a.totalMinutes} min · ${a.playCount} plays`, cx+cw/2, y0+468);
-      ctx.font='400 28px Inter'; ctx.fillStyle='#5a5a78';
-      ctx.fillText(`${a.distinctTracks} faixas · ${a.distinctDays} dias`, cx+cw/2, y0+506);
+      ctx.font='500 25px Inter'; ctx.fillStyle='#8888aa';
+      ctx.fillText(`${a.totalMinutes} min · ${shortFmt(a.playCount)} plays`, cx+cw/2, y0+ch-92);
+      ctx.font='400 23px Inter'; ctx.fillStyle='#5a5a78';
+      ctx.fillText(`${a.distinctTracks} faixas · ${a.distinctDays} dias`, cx+cw/2, y0+ch-58);
       // listening power
-      roundRect(ctx,cx+70,y0+530,cw-140,60,30);
+      roundRect(ctx,cx+40,y0+ch-46,cw-80,38,19);
       ctx.fillStyle=rc+'26'; ctx.fill();
-      roundRect(ctx,cx+70,y0+530,cw-140,60,30);
+      roundRect(ctx,cx+40,y0+ch-46,cw-80,38,19);
       ctx.strokeStyle=rc+'88'; ctx.lineWidth=1.5; ctx.stroke();
-      ctx.font='800 34px Inter'; ctx.fillStyle=rc;
-      ctx.fillText(`⚡ ${a.listeningPower}`, cx+cw/2, y0+569);
+      ctx.font='800 26px Inter'; ctx.fillStyle=rc;
+      ctx.fillText(`⚡ ${a.listeningPower}`, cx+cw/2, y0+ch-18);
     }
     ctx.textAlign='center';
-    ctx.font='400 32px Inter'; ctx.fillStyle='#5a5a78';
-    ctx.fillText('power = fandom em 1–1000 · log de plays + diversidade', W/2, y0+680);
+    ctx.font='400 30px Inter'; ctx.fillStyle='#5a5a78';
+    ctx.fillText('power = fandom 1–1000 · log de plays + diversidade', W/2, y0+640+70);
   }
 
-  // ── F2: descobertas do ano ─────────────────────────────────────────────
+  // ── F2b: top gêneros ───────────────────────────────────────────────────
+  async function drawGenres(ctx) {
+    drawBg(ctx, '#22d3ee', '#7c6af5');
+    drawBrand(ctx);
+    ctx.textAlign='center';
+    ctx.font='800 64px Inter'; ctx.fillStyle='#ffffff';
+    ctx.fillText('Seus gêneros', W/2, 340);
+    ctx.font='400 36px Inter'; ctx.fillStyle='#8888aa';
+    ctx.fillText(`${data.genresExplored} gêneros explorados em ${year}`, W/2, 405);
+
+    const gs = data.topGenres.slice(0,6);
+    const maxP = gs[0]?.plays || 1;
+    const rowH=150, y0=500, x0=90, w=W-180;
+    gs.forEach((g,i)=>{
+      const ry=y0+i*rowH;
+      // barra proporcional
+      const barW=(g.plays/maxP)*(w-40);
+      roundRect(ctx,x0,ry,barW,rowH-30,22);
+      const alpha = 0.30 - i*0.035;
+      ctx.fillStyle=`rgba(34,211,238,${Math.max(alpha,0.08)})`; ctx.fill();
+      roundRect(ctx,x0,ry,barW,rowH-30,22);
+      ctx.strokeStyle=`rgba(34,211,238,${Math.max(0.5-i*0.06,0.15)})`; ctx.lineWidth=2; ctx.stroke();
+      // rank + nome
+      ctx.textAlign='left';
+      ctx.font='900 44px Inter'; ctx.fillStyle= i===0?'#22d3ee':'#ffffff';
+      ctx.fillText(`${i+1}`, x0+30, ry+60);
+      ctx.font='800 40px Inter';
+      ctx.fillText(truncate(ctx,g.genre,18), x0+95, ry+62);
+      // share
+      ctx.textAlign='right';
+      ctx.font='700 36px Inter'; ctx.fillStyle='#22d3ee';
+      ctx.fillText(`${g.share}%`, x0+w-40, ry+52);
+      ctx.font='400 26px Inter'; ctx.fillStyle='#5a5a78';
+      ctx.fillText(`${g.artists} artistas`, x0+w-40, ry+90);
+    });
+    ctx.textAlign='center';
+    ctx.font='400 30px Inter'; ctx.fillStyle='#5a5a78';
+    ctx.fillText('% = participação nos plays do ano', W/2, y0+6*rowH+40);
+  }
+
+// ── F2: descobertas do ano ─────────────────────────────────────────────
   async function drawDiscoveries(ctx) {
     drawBg(ctx, '#38bdf8', '#1db954');
     drawBrand(ctx);
@@ -480,7 +528,7 @@
         }
       }
       ctx.font='700 34px Inter'; ctx.fillStyle='#ffffff'; ctx.textAlign='center';
-      ctx.fillText(truncate(ctx,a.artist,14), cx+cw/2, cy+295);
+      ctx.fillText(truncate(ctx,a.artist,240), cx+cw/2, cy+295);
       ctx.font='400 26px Inter'; ctx.fillStyle='#38bdf8';
       ctx.fillText(`${a.playCount} plays`, cx+cw/2, cy+335);
     }
@@ -561,14 +609,23 @@
       if (!blob) throw new Error('falha ao gerar PNG');
       const filename = `sage-wrapped-${STORY_LIST[idx]}-${year}.png`;
       const file = new File([blob], filename, { type:'image/png' });
-      if (navigator.canShare?.({ files:[file] })) {
-        await navigator.share({
-          files:[file],
-          title:`Sage Wrapped ${year}`,
-          text:`Meu ano em música no Sage Wrapped ${year} 🎧`,
-        });
-        hint = '';
-      } else {
+      // navigator.share com arquivos exige contexto seguro (HTTPS ou localhost).
+      // Em http://192.168.x.x (IP na LAN) nem navigator.share existe → fallback.
+      if (window.isSecureContext && navigator.canShare?.({ files:[file] })) {
+        try {
+          await navigator.share({
+            files:[file],
+            title:`Sage Wrapped ${year}`,
+            text:`Meu ano em música no Sage Wrapped ${year} 🎧`,
+          });
+          hint = '';
+          return;
+        } catch (e) {
+          if (e?.name === 'AbortError') return;
+          // share falhou por outro motivo → cai no fallback abaixo
+        }
+      }
+      {
         // fallback: download + WhatsApp Web com texto
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -576,7 +633,7 @@
         document.body.appendChild(a); a.click(); a.remove();
         const text = encodeURIComponent(`Meu Sage Wrapped ${year}: ${data.summary.totalHours}h de música, ${data.summary.totalPlays} plays! 🎧`);
         window.open(`https://web.whatsapp.com/send?text=${text}`,'_blank');
-        hint = 'Imagem baixada — anexe no WhatsApp/Instagram. No celular o compartilhamento é direto.';
+        hint = 'Imagem baixada nas suas fotos/downloads — anexe direto no WhatsApp ou Instagram. 💡 Dica: abra o Sage pelo endereço https:// ou localhost pra compartilhar em 1 toque.';
         setTimeout(()=>{ URL.revokeObjectURL(url); hint=''; }, 15000);
       }
     } catch (e) {
