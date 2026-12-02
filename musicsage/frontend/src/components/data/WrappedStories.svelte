@@ -39,6 +39,7 @@
     if (data.topArtists?.length) s.push('cards');       // F2: cards colecionáveis
     s.push('tracks');
     if (data.topGenres?.length) s.push('genres');        // F2b: top gêneros
+    if (data.topSubgenres?.length) s.push('subgenres');  // F2c: subgêneros
     if (data.topAlbums?.length) s.push('albums');
     if (data.discoveries && data.discoveries < data.summary.uniqueArtists) s.push('discoveries'); // F2: descobertas (só faz sentido com história prévia na lib)
     s.push('receipts');
@@ -175,6 +176,7 @@
       case 'cards':     await drawCards(ctx); break;
       case 'tracks':    await drawTopList(ctx, 'tracks'); break;
       case 'genres':    await drawGenres(ctx); break;
+      case 'subgenres': await drawSubgenres(ctx); break;
       case 'albums':    await drawTopList(ctx, 'albums'); break;
       case 'discoveries': await drawDiscoveries(ctx); break;
       case 'receipts':  drawReceipts(ctx); break;
@@ -489,43 +491,82 @@ function drawStatus(ctx) {
     drawBrand(ctx);
     ctx.textAlign='center';
     ctx.font='800 64px Inter'; ctx.fillStyle='#ffffff';
-    ctx.fillText('Seus gêneros', W/2, 340);
+    ctx.fillText('Seus gêneros', W/2, 300);
     ctx.font='400 36px Inter'; ctx.fillStyle='#8888aa';
-    ctx.fillText(`${data.genresExplored} gêneros explorados em ${year}`, W/2, 405);
+    ctx.fillText(`${data.genresExplored} gêneros explorados em ${year}`, W/2, 365);
 
-    const gs = data.topGenres.slice(0,6);
-    const maxP = gs[0]?.plays || 1;
-    const rowH=150, y0=500, x0=90, w=W-180;
+    const gs = data.topGenres.slice(0,5);
+    const maxM = gs[0]?.share || 1;
+    const rowH=170, y0=440, x0=90, w=W-180;
     gs.forEach((g,i)=>{
       const ry=y0+i*rowH;
-      // barra proporcional
-      const barW=(g.plays/maxP)*(w-40);
-      roundRect(ctx,x0,ry,barW,rowH-30,22);
-      const alpha = 0.30 - i*0.035;
+      // barra proporcional ao share
+      const barW=Math.max((g.share/maxM)*(w-40),60);
+      roundRect(ctx,x0,ry,barW,rowH-34,22);
+      const alpha = 0.30 - i*0.05;
       ctx.fillStyle=`rgba(34,211,238,${Math.max(alpha,0.08)})`; ctx.fill();
-      roundRect(ctx,x0,ry,barW,rowH-30,22);
-      ctx.strokeStyle=`rgba(34,211,238,${Math.max(0.5-i*0.06,0.15)})`; ctx.lineWidth=2; ctx.stroke();
-      // rank + nome
+      roundRect(ctx,x0,ry,barW,rowH-34,22);
+      ctx.strokeStyle=`rgba(34,211,238,${Math.max(0.5-i*0.08,0.15)})`; ctx.lineWidth=2; ctx.stroke();
+      // rank
       ctx.textAlign='left';
-      ctx.font='900 44px Inter'; ctx.fillStyle= i===0?'#22d3ee':'#ffffff';
-      ctx.fillText(`${i+1}`, x0+30, ry+60);
-      ctx.font='800 40px Inter';
-      ctx.fillText(truncate(ctx,g.genre,18), x0+95, ry+62);
-      // share
+      ctx.font='900 50px Inter'; ctx.fillStyle= i===0?'#22d3ee':'#5a5a78';
+      ctx.fillText(`${i+1}`, x0+30, ry+80);
+      // nome do gênero + subgênero dominante
+      const nameX=x0+110;
+      ctx.font='800 42px Inter'; ctx.fillStyle='#ffffff';
+      ctx.fillText(truncate(ctx,g.genre,380), nameX, ry+64);
+      const subParts=[];
+      if (g.topSubgenre) subParts.push(g.topSubgenre);
+      if (g.topArtist) subParts.push(`♪ ${g.topArtist}`);
+      if (subParts.length) {
+        ctx.font='400 27px Inter'; ctx.fillStyle='#8888aa';
+        ctx.fillText(truncate(ctx,subParts.join(' · '),480), nameX, ry+106);
+      }
+      // share à direita
       ctx.textAlign='right';
-      ctx.font='700 36px Inter'; ctx.fillStyle='#22d3ee';
-      ctx.fillText(`${g.share}%`, x0+w-40, ry+52);
-      ctx.font='400 26px Inter'; ctx.fillStyle='#5a5a78';
-      ctx.fillText(`${g.artists} artistas`, x0+w-40, ry+90);
+      ctx.font='700 44px Inter'; ctx.fillStyle='#22d3ee';
+      ctx.fillText(`${g.share}%`, x0+w-40, ry+70);
+      ctx.font='400 25px Inter'; ctx.fillStyle='#5a5a78';
+      ctx.fillText(`${g.tracks} faixas`, x0+w-40, ry+106);
     });
     ctx.textAlign='center';
-    ctx.font='400 30px Inter'; ctx.fillStyle='#5a5a78';
-    ctx.fillText('% = participação nos plays do ano', W/2, y0+6*rowH+20);
+    ctx.font='400 28px Inter'; ctx.fillStyle='#5a5a78';
+    ctx.fillText('% = minutos do ano · ♪ = artista nº1 do gênero', W/2, y0+5*rowH+40);
     if (data.genrePhrase) {
-      ctx.font='600 40px Inter'; ctx.fillStyle='#22d3ee';
-      let gy=y0+6*rowH+90;
-      for (const l of wrapText(ctx, data.genrePhrase, W-160)){ ctx.fillText(l, W/2, gy); gy+=52; }
+      ctx.font='600 38px Inter'; ctx.fillStyle='#22d3ee';
+      let gy=y0+5*rowH+100;
+      for (const l of wrapText(ctx, data.genrePhrase, W-160)){ ctx.fillText(l, W/2, gy); gy+=50; }
     }
+  }
+
+  // ── F2c: subgêneros dominantes ─────────────────────────────────────────
+  function drawSubgenres(ctx) {
+    drawBg(ctx, '#a78bfa', '#22d3ee');
+    drawBrand(ctx);
+    ctx.textAlign='center';
+    ctx.font='800 60px Inter'; ctx.fillStyle='#ffffff';
+    ctx.fillText('Subgêneros dominantes', W/2, 330);
+    ctx.font='400 34px Inter'; ctx.fillStyle='#8888aa';
+    ctx.fillText('a textura fina do seu ano', W/2, 395);
+
+    const ss = data.topSubgenres.slice(0,8);
+    const maxM = ss[0]?.minutes || 1;
+    const rowH=125, y0=470, x0=100, w=W-200;
+    ss.forEach((s,i)=>{
+      const ry=y0+i*rowH;
+      const barW=Math.max((s.minutes/maxM)*(w-60),50);
+      roundRect(ctx,x0,ry,barW,rowH-28,16);
+      ctx.fillStyle=`rgba(167,139,250,${Math.max(0.28-i*0.03,0.07)})`; ctx.fill();
+      ctx.textAlign='left';
+      ctx.font=`${i<3?'800':'500'} ${i<3?38:32}px Inter`; ctx.fillStyle= i===0?'#a78bfa':'#ffffff';
+      ctx.fillText(truncate(ctx,s.name,560), x0+24, ry+44);
+      ctx.textAlign='right';
+      ctx.font='400 26px Inter'; ctx.fillStyle='#5a5a78';
+      ctx.fillText(`${Math.round(s.minutes/60)} h`, x0+w, ry+44);
+    });
+    ctx.textAlign='center';
+    ctx.font='400 28px Inter'; ctx.fillStyle='#5a5a78';
+    ctx.fillText('por minutos ouvidos no ano', W/2, y0+8*rowH+30);
   }
 
 // ── F2: descobertas do ano ─────────────────────────────────────────────

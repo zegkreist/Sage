@@ -240,7 +240,13 @@ export class WrappedService {
     // gênero por artista = gênero dominante entre suas faixas (pro card)
     const genreAgg = new Map();      // key → { genre, subgenre|null, plays, minutes, tracks:Set }
     const artistGenreVotes = new Map(); // artistKey → Map(genreLabel → minutes)
-    const _norm = (s) => (s && s.toLowerCase() !== "unknown" ? s.trim() : null);
+    const _norm = (s) => {
+      if (!s || s.toLowerCase() === "unknown") return null;
+      const t = s.trim();
+      if (!t) return null;
+      // casing canônico: primeira letra de cada palavra maiúscula (preserva já-camel)
+      return t.charAt(0).toUpperCase() + t.slice(1);
+    };
     for (const t of trackAgg.values()) {
       const cached = this.analysisCache?.get(String(t.ratingKey))?.analysis ?? null;
       // SÓ análise IA — o fallback pra tag Plex ("Pop/Rock" pra tudo) contaminava
@@ -250,11 +256,12 @@ export class WrappedService {
       // label: prefere subgênero quando difere do amplo (mais específico)
       if (!g) continue; // gênero amplo é a chave da agregação
       const minutes = (t.durationMs * t.playCount) / 60000;
-      const e = genreAgg.get(g) || { genre: g, topSubgenre: null, plays: 0, minutes: 0, tracks: new Set(), subVotes: new Map() };
+      const e = genreAgg.get(g) || { genre: g, topSubgenre: null, plays: 0, minutes: 0, tracks: new Set(), subVotes: new Map(), artistVotes: new Map() };
       e.plays += t.playCount;
       e.minutes += minutes;
       e.tracks.add(t.ratingKey);
       if (sg) e.subVotes.set(sg, (e.subVotes.get(sg) || 0) + minutes);
+      e.artistVotes.set(t.artistKey, (e.artistVotes.get(t.artistKey) || 0) + t.playCount);
       genreAgg.set(g, e);
       // votos pro artista (gênero amplo, pesado por plays — majoridade mais estável)
       if (!artistGenreVotes.has(t.artistKey)) artistGenreVotes.set(t.artistKey, new Map());
@@ -270,14 +277,33 @@ export class WrappedService {
     const topGenres = [...genreAgg.values()]
       .sort((x, y) => y.minutes - x.minutes)
       .slice(0, 8)
-      .map((g) => ({
-        genre: g.genre,
-        topSubgenre: [...(g.subVotes||[]).entries()].sort((x,y)=>y[1]-x[1])[0]?.[0] ?? null,
-        plays: g.plays,
-        tracks: g.tracks.size,
-        share: Math.round((g.minutes / totalGenreMinutes) * 100),
-      }));
+      .map((g) => {
+        const nameOf = new Map(artistsArr.map((a) => [a.artistKey, a.artist]));
+        const topArtistEntry = [...g.artistVotes.entries()].sort((x, y) => y[1] - x[1])[0];
+        const topSubEntry = [...g.subVotes.entries()].sort((x, y) => y[1] - x[1])[0];
+        return {
+          genre: g.genre,
+          topSubgenre: topSubEntry?.[0] ?? null,
+          topSubgenreMinutes: topSubEntry ? Math.round(topSubEntry[1]) : null,
+          topArtist: topArtistEntry ? nameOf.get(topArtistEntry[0]) ?? null : null,
+          topArtistPlays: topArtistEntry?.[1] ?? null,
+          plays: g.plays,
+          tracks: g.tracks.size,
+          share: Math.round((g.minutes / totalGenreMinutes) * 100),
+        };
+      });
     const genresExplored = genreAgg.size;
+    // subgêneros globais dominantes (top 8, pra story própria)
+    const subAgg = new Map();
+    for (const g of genreAgg.values()) {
+      for (const [sg, min] of g.subVotes.entries()) {
+        subAgg.set(sg, (subAgg.get(sg) || 0) + min);
+      }
+    }
+    const topSubgenres = [...subAgg.entries()]
+      .sort((x, y) => y[1] - x[1])
+      .slice(0, 8)
+      .map(([name, min]) => ({ name, minutes: Math.round(min) }));
 
     // ── Top álbuns (≥70% das faixas ou ≥15 faixas) ──
     const albumsArr = [...albumAgg.values()]
@@ -352,6 +378,7 @@ export class WrappedService {
       topArtists,
       topAlbums: albumsArr,
       topGenres,
+      topSubgenres,
       genresExplored,
       genrePhrase: _genrePhrase(topGenres, genresExplored),
       discoveries,
