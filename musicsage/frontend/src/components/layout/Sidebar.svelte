@@ -10,6 +10,7 @@
         { page: 'dashboard',         icon: '◈',  label: 'Dashboard' },
         { page: 'recommendations',   icon: '✦',  label: 'Recomendações' },
         { page: 'rewind',            icon: '↺',  label: 'Retrospectiva' },
+        { page: 'wrapped',           icon: '🎁', label: 'Wrapped' },
         { page: 'analysis-library',  icon: '⊛',  label: 'Análise de Áudio' },
       ],
     },

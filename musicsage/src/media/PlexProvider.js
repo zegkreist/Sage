@@ -2,6 +2,7 @@ import { MediaServerProvider } from "./MediaServerProvider.js";
 import { LibraryScanner } from "../services/LibraryScanner.js";
 import { HistoryService } from "../services/HistoryService.js";
 import { MetricsService } from "../services/MetricsService.js";
+import { WrappedService } from "../services/WrappedService.js";
 import { PlexService } from "../services/PlexService.js";
 
 /**
@@ -22,12 +23,14 @@ export class PlexProvider extends MediaServerProvider {
     this._library  = new LibraryScanner({ axios, plexUrl, plexToken });
     this._history  = new HistoryService({ axios, plexUrl, plexToken });
     this._metrics  = new MetricsService({ axios, plexUrl, plexToken, analysisCache });
+    this._wrapped  = new WrappedService({ axios, plexUrl, plexToken, analysisCache });
     this._plex     = new PlexService({ axios, plexUrl, plexToken });
   }
 
   get library()   { return this._library; }
   get history()   { return this._history; }
   get metrics()   { return this._metrics; }
+  get wrapped()   { return this._wrapped; }
   get playlists() { return this._plex; }
 
   get ratings() {
@@ -52,7 +55,7 @@ export class PlexProvider extends MediaServerProvider {
 
   /** O token vale para os quatro serviços — todos batem no mesmo servidor. */
   applyToken(token) {
-    for (const svc of [this._library, this._history, this._metrics, this._plex]) {
+    for (const svc of [this._library, this._history, this._metrics, this._wrapped, this._plex]) {
       svc.plexToken = token;
     }
     process.env.PLEX_TOKEN = token;

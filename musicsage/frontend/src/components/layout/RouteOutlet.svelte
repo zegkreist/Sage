@@ -8,6 +8,7 @@
   import Logs            from '../../pages/Logs.svelte';
   import PlexStatus      from '../../pages/PlexStatus.svelte';
   import Rewind          from '../../pages/Rewind.svelte';
+  import Wrapped         from '../../pages/Wrapped.svelte';
 
   let { page } = $props();
 
@@ -21,6 +22,7 @@
     'logs':              Logs,
     'plex-status':       PlexStatus,
     'rewind':            Rewind,
+    'wrapped':           Wrapped,
   };
 
   const Component = $derived(ROUTES[page] ?? Dashboard);

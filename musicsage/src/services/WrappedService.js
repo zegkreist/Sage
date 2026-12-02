@@ -1,0 +1,323 @@
+/**
+ * WrappedService — retrospectiva anual estilo "Wrapped"
+ *
+ * Fonte: viewCount/lastViewedAt das faixas da seção de música do Plex.
+ * lastViewedAt só reflete a ÚLTIMA reprodução, então:
+ *   - intro track / receipts mensais usam a distribuição de lastViewedAt
+ *     disponível (limitação do Plex: sem histórico por play).
+ *   - minutos = soma(duration * viewCount) — aproximação por faixa.
+ *
+ * Métricas:
+ *   summary       — minutos, plays, faixas/artistas/álbuns únicos
+ *   topTracks     — top N por plays
+ *   topArtists    — cards colecionáveis: primeiro play, faixa topo, faixas/dias
+ *                   distintos, listening power (0–1000), gênero
+ *   topAlbums     — critério Spotify: ≥70% das faixas do álbum ouvidas
+ *   receipts      — plays por mês (janeiro..dezembro) por faixa/artista
+ *   introTrack    — faixa com menor lastViewedAt do ano (primeira do ano)
+ *   listeningAge  — década com mais plays ponderados
+ *   soundStatus   — 6 status baseados em repeat/discovery/loyalty
+ */
+
+export class WrappedService {
+  constructor({ axios, plexUrl, plexToken, analysisCache } = {}) {
+    this.axios = axios;
+    this.plexUrl = plexUrl || process.env.PLEX_URL || "http://localhost:32400";
+    this.plexToken = plexToken || process.env.PLEX_TOKEN || "";
+    this.analysisCache = analysisCache || null;
+    this._musicKey = null;
+    this._cache = null; // { key: data }
+  }
+
+  get _headers() {
+    return { "X-Plex-Token": this.plexToken, Accept: "application/json" };
+  }
+
+  async _findMusicSection() {
+    if (this._musicKey) return;
+    const res = await this.axios.get(`${this.plexUrl}/library/sections`, { headers: this._headers });
+    const music = (res.data?.MediaContainer?.Directory || []).find((d) => d.type === "artist");
+    if (!music) throw new Error("Nenhuma biblioteca de música encontrada no Plex");
+    this._musicKey = music.key;
+  }
+
+  /**
+   * @param {number|null} userId — accountID Plex (null = todas as contas)
+   * @param {number} year — ano da retrospectiva (padrão: ano corrente)
+   */
+  async getWrapped(userId = null, year = new Date().getFullYear()) {
+    const cacheKey = `${year}:${userId ?? "all"}`;
+    if (this._cache && this._cache.key === cacheKey && Date.now() - this._cache.at < 5 * 60 * 1000) {
+      return this._cache.data;
+    }
+
+    await this._findMusicSection();
+    const yearStart = Math.floor(new Date(Date.UTC(year, 0, 1)).getTime() / 1000);
+    const yearEnd = Math.floor(new Date(Date.UTC(year + 1, 0, 1)).getTime() / 1000);
+
+    const params = { type: 10, sort: "lastViewedAt:desc", limit: 5000 };
+    if (userId) params.accountID = userId;
+    const res = await this.axios.get(
+      `${this.plexUrl}/library/sections/${this._musicKey}/all`,
+      { headers: this._headers, params }
+    );
+    const all = res.data?.MediaContainer?.Metadata || [];
+
+    // Faixas com qualquer reprodução. lastViewedAt dentro do ano = "ouvinte ativo"
+    // do ano; viewCount é total acumulado — aproximamos plays do ano com viewCount
+    // quando lastViewedAt cai no ano (limitação documentada do Plex).
+    const active = all.filter(
+      (t) => (t.viewCount || 0) > 0 && (t.lastViewedAt || 0) >= yearStart && (t.lastViewedAt || 0) < yearEnd
+    );
+
+    const months = Array.from({ length: 12 }, () => 0); // plays por mês (aprox: lastViewedAt)
+    const trackAgg = new Map();
+    const artistAgg = new Map(); // artistKey → agregado
+    const albumAgg = new Map();  // albumKey → { total, playedTracks, plays }
+    const decadeAgg = new Map(); // "1980" → plays
+    let totalMs = 0;
+    let totalPlays = 0;
+
+    for (const t of active) {
+      const plays = t.viewCount || 0;
+      const durationMs = t.duration || 0;
+      const artistName = t.grandparentTitle || "?";
+      const artistKey = String(t.grandparentRatingKey || artistName);
+      const albumKey = String(t.parentRatingKey || `${artistName}:${t.parentTitle}`);
+      totalMs += plays * durationMs;
+      totalPlays += plays;
+
+      if (t.lastViewedAt) {
+        const d = new Date(t.lastViewedAt * 1000);
+        if (d.getUTCFullYear() === year) months[d.getUTCMonth()] += plays;
+      }
+
+      // Faixa
+      if (!trackAgg.has(t.ratingKey)) {
+        trackAgg.set(t.ratingKey, {
+          ratingKey: t.ratingKey,
+          title: t.title,
+          artist: artistName,
+          album: t.parentTitle || "",
+          playCount: plays,
+          durationMs,
+          thumb: t.parentThumb || t.thumb || null,
+          firstPlayedAt: t.lastViewedAt || 0,
+          lastPlayedAt: t.lastViewedAt || 0,
+          originalYear: _yearOf(t.originallyAvailableAt || t.airDate),
+        });
+      }
+
+      // Artista
+      if (!artistAgg.has(artistKey)) {
+        artistAgg.set(artistKey, {
+          artistKey,
+          artist: artistName,
+          thumb: t.grandparentThumb || t.parentThumb || t.thumb || null,
+          playCount: 0,
+          totalMs: 0,
+          distinctTracks: 0,
+          firstPlayedAt: Infinity,
+          lastPlayedAt: 0,
+          topTrack: null,
+          playedTrackKeys: new Set(),
+        });
+      }
+      const a = artistAgg.get(artistKey);
+      a.playCount += plays;
+      a.totalMs += plays * durationMs;
+      a.firstPlayedAt = Math.min(a.firstPlayedAt, t.lastViewedAt || Infinity);
+      a.lastPlayedAt = Math.max(a.lastPlayedAt, t.lastViewedAt || 0);
+      if (!a.playedTrackKeys.has(t.ratingKey)) {
+        a.playedTrackKeys.add(t.ratingKey);
+        a.distinctTracks += 1;
+        const cand = { ratingKey: t.ratingKey, title: t.title, playCount: plays };
+        if (!a.topTrack || cand.playCount > a.topTrack.playCount) a.topTrack = cand;
+      }
+
+      // Álbum (para critério 70%)
+      if (!albumAgg.has(albumKey)) {
+        albumAgg.set(albumKey, {
+          albumKey,
+          title: t.parentTitle || "?",
+          artist: artistName,
+          thumb: t.parentThumb || null,
+          totalTracks: new Set(),
+          playedTracks: new Set(),
+          playCount: 0,
+        });
+      }
+      const al = albumAgg.get(albumKey);
+      al.totalTracks.add(t.ratingKey);
+      al.playedTracks.add(t.ratingKey);
+      al.playCount += plays;
+
+      // Década (idade musical)
+      const oy = _yearOf(t.originallyAvailableAt || t.airDate) || _yearOf(t.parentTitle);
+      if (oy && oy >= 1900) {
+        const dec = Math.floor(oy / 10) * 10;
+        decadeAgg.set(dec, (decadeAgg.get(dec) || 0) + plays * Math.max(durationMs / 60000, 1));
+      }
+    }
+
+    // ── Top faixas ──
+    const topTracks = [...trackAgg.values()]
+      .sort((x, y) => y.playCount - x.playCount)
+      .slice(0, 20)
+      .map(({ durationMs, ...t }) => ({
+        ...t,
+        totalMinutes: Math.round((durationMs * t.playCount) / 60000),
+      }));
+
+    // ── Cards de artista (listening power) ──
+    const artistsArr = [...artistAgg.values()].map((a) => ({
+      artist: a.artist,
+      thumb: a.thumb,
+      playCount: a.playCount,
+      totalMinutes: Math.round(a.totalMs / 60000),
+      distinctTracks: a.distinctTracks,
+      firstPlayedAt: a.firstPlayedAt === Infinity ? null : a.firstPlayedAt,
+      topTrack: a.topTrack,
+    }));
+    const maxPlays = Math.max(...artistsArr.map((x) => x.playCount), 1);
+    for (const a of artistsArr) {
+      // Listening Power 1–1000: log-scale sobre plays + bônus por diversidade
+      const base = Math.log2(1 + a.playCount) / Math.log2(1 + maxPlays); // 0..1
+      const diversity = Math.min(a.distinctTracks / 25, 1); // 25+ faixas distintas = fanático
+      a.listeningPower = Math.max(1, Math.round((base * 0.75 + diversity * 0.25) * 1000));
+    }
+    artistsArr.sort((x, y) => y.playCount - x.playCount);
+    const topArtists = artistsArr.slice(0, 10);
+
+    // ── Top álbuns (≥70% das faixas ou ≥15 faixas) ──
+    const albumsArr = [...albumAgg.values()]
+      .filter((al) => {
+        const n = al.totalTracks.size;
+        return al.playedTracks.size / n >= 0.7 || al.playedTracks.size >= 15;
+      })
+      .map((al) => ({
+        title: al.title,
+        artist: al.artist,
+        thumb: al.thumb,
+        playCount: al.playCount,
+        tracksPlayed: al.playedTracks.size,
+        tracksTotal: al.totalTracks.size,
+      }))
+      .sort((x, y) => y.playCount - x.playCount)
+      .slice(0, 10);
+
+    // ── Intro track (primeira do ano pela menor lastViewedAt) ──
+    const withTs = [...trackAgg.values()].filter((t) => t.firstPlayedAt >= yearStart);
+    const intro = withTs.sort((x, y) => x.firstPlayedAt - y.firstPlayedAt)[0] || null;
+
+    // ── Idade musical ──
+    let listeningAge = null;
+    {
+      const sorted = [...decadeAgg.entries()].sort((x, y) => y[1] - x[1]);
+      if (sorted.length) {
+        listeningAge = {
+          decade: sorted[0][0],
+          label: `anos ${String(sorted[0][0]).slice(2)}`,
+          runnerUp: sorted[1] ? sorted[1][0] : null,
+        };
+      }
+    }
+
+    // ── Sound status (6 status estilo relacionamento) ──
+    const soundStatus = _soundStatus({
+      totalPlays,
+      uniqueTracks: trackAgg.size,
+      artistsArr,
+      repeatRate: trackAgg.size ? totalPlays / trackAgg.size : 0,
+      topArtistShare: artistsArr.length ? artistsArr[0].playCount / Math.max(totalPlays, 1) : 0,
+    });
+
+    const data = {
+      year,
+      summary: {
+        totalMinutes: Math.round(totalMs / 60000),
+        totalHours: Math.round((totalMs / 3600000) * 10) / 10,
+        totalDays: Math.round((totalMs / 86400000) * 100) / 100,
+        totalPlays,
+        uniqueTracks: trackAgg.size,
+        uniqueArtists: artistAgg.size,
+        uniqueAlbums: albumAgg.size,
+      },
+      topTracks,
+      topArtists,
+      topAlbums: albumsArr,
+      receipts: { months, monthly: _monthlyBreakdown(trackAgg, artistAgg, year) },
+      introTrack: intro
+        ? {
+            title: intro.title,
+            artist: intro.artist,
+            album: intro.album,
+            thumb: intro.thumb,
+            playedAt: intro.firstPlayedAt,
+          }
+        : null,
+      listeningAge,
+      soundStatus,
+    };
+
+    this._cache = { key: cacheKey, at: Date.now(), data };
+    return data;
+  }
+}
+
+/** monthly: top 10 faixas e top 10 artistas com plays por mês (receipts). */
+function _monthlyBreakdown(trackAgg, artistAgg, year) {
+  const tracks = [...trackAgg.values()].slice(0, 50).map((t) => {
+    const months = Array(12).fill(0);
+    if (t.lastPlayedAt) {
+      const d = new Date(t.lastPlayedAt * 1000);
+      if (d.getUTCFullYear() === year) months[d.getUTCMonth()] = t.playCount;
+    }
+    return { title: t.title, artist: t.artist, playCount: t.playCount, months };
+  });
+  const artists = artistsArrSafe(artistAgg);
+  return { tracks: tracks.slice(0, 10), artists };
+}
+
+function artistsArrSafe(artistAgg) {
+  const arr = [...artistAgg.values()].map((a) => {
+    const months = Array(12).fill(0);
+    if (a.lastPlayedAt) {
+      const d = new Date(a.lastPlayedAt * 1000);
+      months[d.getUTCMonth()] = a.playCount;
+    }
+    return { artist: a.artist, playCount: a.playCount, months };
+  });
+  return arr.sort((x, y) => y.playCount - x.playCount).slice(0, 10);
+}
+
+function _yearOf(iso) {
+  if (!iso) return null;
+  const m = /^(\d{4})/.exec(String(iso));
+  return m ? parseInt(m[1], 10) : null;
+}
+
+const SOUND_STATUSES = [
+  { key: "married",     label: "Em um casamento",          desc: "Fidelidade total: um artista domina seu ano." },
+  { key: "complicated", label: "É complicado",             desc: "Muitos repeats, mas pouca variedade nova." },
+  { key: "triangle",    label: "Em um triângulo amoroso",  desc: "Três artistas dividem seu coração." },
+  { key: "open",        label: "Em um relacionamento aberto", desc: "Você explora muito além do seu top 1." },
+  { key: "distance",    label: "Relacionamento à distância", desc: "Poucos plays, mas intensos quando acontecem." },
+  { key: "solo",        label: "Curtindo a própria companhia", desc: "Repeat com você mesmo: suas playlists mandam." },
+];
+
+function _soundStatus({ totalPlays, uniqueTracks, artistsArr, repeatRate, topArtistShare }) {
+  if (!totalPlays) return null;
+  const distinct = artistsArr.length;
+  let s;
+  if (topArtistShare > 0.35) s = "married";
+  else if (repeatRate > 8 && topArtistShare < 0.2) s = "complicated";
+  else if (distinct >= 3 && artistsArr[2] && artistsArr[2].playCount > totalPlays * 0.12) s = "triangle";
+  else if (repeatRate < 4 && distinct > 25) s = "open";
+  else if (totalPlays < 200) s = "distance";
+  else s = "solo";
+  const def = SOUND_STATUSES.find((x) => x.key === s);
+  return { ...def, repeatRate: Math.round(repeatRate * 10) / 10, topArtistShare: Math.round(topArtistShare * 100) };
+}
+
+export { SOUND_STATUSES };

@@ -28,7 +28,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
  * @param {{ libraryScanner, historyService, recommendationEngine, playlistBuilder }} deps
  * @returns {import('express').Application}
  */
-export function createServer({ libraryScanner, historyService, recommendationEngine, playlistBuilder, mediaServer, embeddingService, clusteringService, metricsService, analyzer, audioAnalyzer, analysisCache, lyricsService, favoritesService, weeklyDiscoveryService, hermesInbox } = {}) {
+export function createServer({ libraryScanner, historyService, recommendationEngine, playlistBuilder, mediaServer, embeddingService, clusteringService, metricsService, analyzer, audioAnalyzer, analysisCache, lyricsService, favoritesService, weeklyDiscoveryService, hermesInbox, wrappedService } = {}) {
   const app = express();
 
   app.use(express.json({ limit: '10mb' })); // tracks Plex são ~3KB cada; playlists grandes podem exceder 100 KB
@@ -57,7 +57,7 @@ export function createServer({ libraryScanner, historyService, recommendationEng
 
   healthRouter(router);
   logsRouter(router);
-  libraryRouter(router, { libraryScanner, historyService, metricsService, audioAnalyzer, analysisCache, playlistBuilder, mediaServer, favoritesService: favSvc });
+  libraryRouter(router, { libraryScanner, historyService, metricsService, audioAnalyzer, analysisCache, playlistBuilder, mediaServer, favoritesService: favSvc, wrappedService });
   recommendationsRouter(router, { recommendationEngine, jobRunner });
   playlistsRouter(router, { playlistBuilder, mediaPlaylists, analysisCache, jobRunner, favoritesService: favSvc });
   favoritesRouter(router, { favoritesService: favSvc, mediaServer, libraryScanner });

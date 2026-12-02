@@ -482,6 +482,32 @@
   }
 
   function backdropClick(e) { if (e.target === e.currentTarget) show = false; }
+
+  /** Compartilhamento nativo (WhatsApp/Instagram no celular) com fallback WhatsApp Web. */
+  async function shareDirect() {
+    if (!canvas) return;
+    const names = { artists: 'top-artistas', tracks: 'top-faixas', curiosidades: 'curiosidades' };
+    const filename = `musicsage-${names[tab] ?? tab}-${Date.now()}.png`;
+    const blob = await new Promise(res => canvas.toBlob(res, 'image/png'));
+    if (!blob) return;
+    const file = new File([blob], filename, { type: 'image/png' });
+    if (navigator.canShare?.({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file], title: 'MusicSage' });
+        return;
+      } catch (e) {
+        if (e?.name === 'AbortError') return;
+      }
+    }
+    // fallback desktop: baixa + WhatsApp Web com texto
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = filename;
+    document.body.appendChild(a); a.click(); a.remove();
+    window.open('https://web.whatsapp.com/send?text=' + encodeURIComponent('Minha retrospectiva MusicSage 🎧'), '_blank');
+    downloadHint = 'Imagem baixada — anexe no WhatsApp/Instagram.';
+    setTimeout(() => { URL.revokeObjectURL(url); downloadHint = ''; }, 15000);
+  }
 </script>
 
 {#if show}
@@ -528,6 +554,10 @@
           onclick={download}
           style="padding:11px 28px;border-radius:13px;background:#1db954;color:#fff;font-size:14px;font-weight:700;border:none;cursor:pointer"
         >↓ Baixar PNG</button>
+        <button
+          onclick={shareDirect}
+          style="padding:11px 28px;border-radius:13px;background:linear-gradient(90deg,#7c6af5,#1db954);color:#fff;font-size:14px;font-weight:700;border:none;cursor:pointer"
+        >⬆ Compartilhar</button>
         <button
           onclick={() => (show = false)}
           style="padding:11px 18px;border-radius:13px;background:#1e1e2e;color:var(--dim);font-size:14px;border:none;cursor:pointer"

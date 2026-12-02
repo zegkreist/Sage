@@ -1,0 +1,511 @@
+<script>
+  /**
+   * WrappedStories — stories em tela cheia estilo Spotify Wrapped 2026.
+   *
+   * Cada story é um card 1080×1920 renderizado em canvas, exibido com preview
+   * escalado e navegável (tap esquerda/direita, barras de progresso, auto-advance).
+   * Botão compartilhar usa Web Share API (WhatsApp/Instagram direto no celular)
+   * com fallback de download.
+   *
+   * Uso: <WrappedStories show={bindable} data={wrapped} periodLabel="2026" />
+   */
+  import { tick } from 'svelte';
+
+  let { show = $bindable(false), data = null, year = 2026 } = $props();
+
+  const W = 1080, H = 1920;
+  const MONTHS = ['jan','fev','mar','abr','mai','jun','jul','ago','set','out','nov','dez'];
+
+  let canvas   = $state(null);
+  let idx      = $state(0);
+  let paused   = $state(false);
+  let progress = $state(0);       // 0..1 do story atual
+  let hint     = $state('');
+  let sharing  = $state(false);
+
+  let rafId = null, startedAt = 0, pausedAt = 0, elapsed = 0;
+  const DURATION = 6000;
+
+  // ── Stories: [id, label] — render função escolhe o desenho ──────────────
+  const STORY_LIST = $derived.by(() => {
+    if (!data) return [];
+    const s = [];
+    s.push('intro');
+    s.push('minutes');
+    if (data.introTrack) s.push('firstplay');
+    if (data.listeningAge) s.push('age');
+    if (data.soundStatus) s.push('status');
+    s.push('artists');
+    s.push('tracks');
+    if (data.topAlbums?.length) s.push('albums');
+    s.push('receipts');
+    s.push('end');
+    return s;
+  });
+
+  $effect(() => { if (!show) resetAnim(); });
+
+  function resetAnim() {
+    cancelAnimationFrame(rafId);
+    progress = 0; elapsed = 0; paused = false;
+  }
+
+  function startTimer() {
+    cancelAnimationFrame(rafId);
+    startedAt = performance.now() - elapsed;
+    const loop = (now) => {
+      if (paused) return;
+      elapsed = now - startedAt;
+      progress = Math.min(elapsed / DURATION, 1);
+      if (progress >= 1) { next(); return; }
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+  }
+
+  function next() { goto(idx + 1); }
+  function prev() { goto(idx - 1); }
+  function goto(i) {
+    elapsed = 0; progress = 0;
+    idx = Math.max(0, Math.min(i, STORY_LIST.length - 1));
+    tick().then(() => renderCurrent());
+  }
+  function togglePause() { paused = !paused; if (!paused) startTimer(); }
+
+  // ── Canvas helpers ──────────────────────────────────────────────────────
+  function loadImg(src) {
+    return new Promise((resolve) => {
+      if (!src) return resolve(null);
+      const img = new Image();
+      const t = setTimeout(() => resolve(null), 3000);
+      img.onload  = () => { clearTimeout(t); resolve(img); };
+      img.onerror = () => { clearTimeout(t); resolve(null); };
+      img.src = `/api/library/thumb?path=${encodeURIComponent(src)}`;
+    });
+  }
+  function roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r);
+    ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath();
+  }
+  function truncate(ctx, text, maxW) {
+    if (!text) return '';
+    if (ctx.measureText(text).width <= maxW) return text;
+    let t = text;
+    while (t.length > 1 && ctx.measureText(t+'…').width > maxW) t = t.slice(0,-1);
+    return t+'…';
+  }
+  function shortFmt(n) {
+    if (n == null) return '?';
+    if (n >= 1_000_000) return (n/1e6).toFixed(1).replace('.0','')+'M';
+    if (n >= 1000) return (n/1000).toFixed(1).replace('.0','')+'k';
+    return String(n);
+  }
+  function fmtDate(ts) {
+    if (!ts) return '';
+    const d = new Date(ts*1000);
+    return d.toLocaleDateString('pt-BR', { day:'2-digit', month:'short' });
+  }
+  function drawBg(ctx, c1='#7c6af5', c2='#1db954') {
+    const g = ctx.createLinearGradient(0,0,W*0.6,H);
+    g.addColorStop(0,'#08080f'); g.addColorStop(0.5,'#0d0d22'); g.addColorStop(1,'#070710');
+    ctx.fillStyle = g; ctx.fillRect(0,0,W,H);
+    const r1 = ctx.createRadialGradient(W,0,0,W,0,800);
+    r1.addColorStop(0,c1+'26'); r1.addColorStop(1,'transparent');
+    ctx.fillStyle=r1; ctx.fillRect(0,0,W,H);
+    const r2 = ctx.createRadialGradient(0,H,0,0,H,700);
+    r2.addColorStop(0,c2+'18'); r2.addColorStop(1,'transparent');
+    ctx.fillStyle=r2; ctx.fillRect(0,0,W,H);
+  }
+  function drawBrand(ctx) {
+    ctx.textAlign='center';
+    ctx.font='600 34px Inter, system-ui, sans-serif';
+    ctx.fillStyle='rgba(255,255,255,0.45)';
+    ctx.fillText(`SAGE WRAPPED · ${year}`, W/2, 108);
+  }
+  function bigNumber(ctx, value, label, color='#7c6af5', y=880) {
+    ctx.textAlign='center';
+    ctx.font='900 190px Inter, system-ui, sans-serif';
+    ctx.fillStyle=color;
+    ctx.fillText(value, W/2, y);
+    ctx.font='600 56px Inter, system-ui, sans-serif';
+    ctx.fillStyle='#ffffff';
+    ctx.fillText(label, W/2, y+90);
+  }
+  function header(ctx, title) {
+    ctx.textAlign='center';
+    ctx.font='800 68px Inter, system-ui, sans-serif';
+    ctx.fillStyle='#ffffff';
+    const lines = wrapText(ctx, title, W-180);
+    let y = 420;
+    for (const l of lines) { ctx.fillText(l, W/2, y); y += 86; }
+    return y;
+  }
+  function wrapText(ctx, text, maxW) {
+    const words = text.split(' ');
+    const lines=[]; let cur='';
+    for (const w of words) {
+      const test = cur ? cur+' '+w : w;
+      if (ctx.measureText(test).width > maxW && cur) { lines.push(cur); cur=w; }
+      else cur=test;
+    }
+    if (cur) lines.push(cur);
+    return lines;
+  }
+
+  // ── Render de cada story ────────────────────────────────────────────────
+  async function renderCurrent() {
+    if (!canvas || !data) return;
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0,0,W,H);
+    ctx.textBaseline = 'alphabetic';
+    const kind = STORY_LIST[idx];
+
+    switch (kind) {
+      case 'intro':     drawIntro(ctx); break;
+      case 'minutes':   await drawMinutes(ctx); break;
+      case 'firstplay': await drawFirstPlay(ctx); break;
+      case 'age':       drawAge(ctx); break;
+      case 'status':    drawStatus(ctx); break;
+      case 'artists':   await drawTopList(ctx, 'artists'); break;
+      case 'tracks':    await drawTopList(ctx, 'tracks'); break;
+      case 'albums':    await drawTopList(ctx, 'albums'); break;
+      case 'receipts':  drawReceipts(ctx); break;
+      case 'end':       drawEnd(ctx); break;
+    }
+  }
+
+  function drawIntro(ctx) {
+    drawBg(ctx);
+    drawBrand(ctx);
+    ctx.textAlign='center';
+    ctx.font='900 96px Inter, sans-serif'; ctx.fillStyle='#ffffff';
+    ctx.fillText('SAGE', W/2, 820);
+    ctx.font='900 130px Inter, sans-serif';
+    const g = ctx.createLinearGradient(W/2-300,0,W/2+300,0);
+    g.addColorStop(0,'#7c6af5'); g.addColorStop(1,'#1db954');
+    ctx.fillStyle=g;
+    ctx.fillText(`WRAPPED`, W/2, 960);
+    ctx.fillStyle=g;
+    ctx.fillText(`${year}`, W/2, 1100);
+    ctx.font='500 40px Inter, sans-serif'; ctx.fillStyle='#8888aa';
+    ctx.fillText('Seu ano em música', W/2, 1220);
+  }
+
+  async function drawMinutes(ctx) {
+    drawBg(ctx, '#7c6af5', '#1db954');
+    drawBrand(ctx);
+    const s = data.summary;
+    ctx.textAlign='center';
+    ctx.font='600 44px Inter, sans-serif'; ctx.fillStyle='#8888aa';
+    ctx.fillText('Você ouviu', W/2, 620);
+    ctx.font='900 170px Inter, sans-serif'; ctx.fillStyle='#7c6af5';
+    ctx.fillText(shortFmt(s.totalMinutes), W/2, 830);
+    ctx.font='700 60px Inter, sans-serif'; ctx.fillStyle='#ffffff';
+    ctx.fillText('MINUTOS', W/2, 920);
+    ctx.font='500 44px Inter, sans-serif'; ctx.fillStyle='#8888aa';
+    ctx.fillText(`= ${s.totalHours} horas · ${s.totalDays} dias de música`, W/2, 1030);
+    // mini stats
+    const stats=[['▶', shortFmt(s.totalPlays),'plays'],['♪', shortFmt(s.uniqueTracks),'faixas'],['◈', shortFmt(s.uniqueArtists),'artistas'],['💿', shortFmt(s.uniqueAlbums),'álbuns']];
+    const bw=210, gap=20, total=stats.length*bw+(stats.length-1)*gap, x0=(W-total)/2;
+    stats.forEach(([ic,v,l],i)=>{
+      const bx=x0+i*(bw+gap), by=1250;
+      roundRect(ctx,bx,by,bw,240,28);
+      ctx.fillStyle='rgba(255,255,255,0.05)'; ctx.fill();
+      roundRect(ctx,bx,by,bw,240,28);
+      ctx.strokeStyle='rgba(255,255,255,0.1)'; ctx.lineWidth=2; ctx.stroke();
+      ctx.font='56px sans-serif'; ctx.fillText(ic, bx+bw/2, by+80);
+      ctx.font='800 54px Inter'; ctx.fillStyle='#fff'; ctx.fillText(v, bx+bw/2, by+155);
+      ctx.font='400 30px Inter'; ctx.fillStyle='#8888aa'; ctx.fillText(l, bx+bw/2, by+200);
+    });
+  }
+
+  async function drawFirstPlay(ctx) {
+    drawBg(ctx, '#1db954', '#7c6af5');
+    drawBrand(ctx);
+    const t = data.introTrack;
+    ctx.textAlign='center';
+    ctx.font='600 44px Inter, sans-serif'; ctx.fillStyle='#8888aa';
+    ctx.fillText('Sua primeira faixa de ' + year, W/2, 560);
+    if (t.thumb) {
+      const img = await loadImg(t.thumb);
+      if (img) {
+        const sz=520, x=(W-sz)/2;
+        ctx.save();
+        roundRect(ctx,x,660,sz,sz,36); ctx.clip();
+        ctx.drawImage(img,x,660,sz,sz);
+        ctx.restore();
+      }
+    }
+    ctx.font='800 76px Inter, sans-serif'; ctx.fillStyle='#ffffff';
+    ctx.fillText(truncate(ctx,t.title,20), W/2, 1330);
+    ctx.font='500 48px Inter, sans-serif'; ctx.fillStyle='#1db954';
+    ctx.fillText(t.artist, W/2, 1400);
+    ctx.font='400 40px Inter, sans-serif'; ctx.fillStyle='#8888aa';
+    ctx.fillText(fmtDate(t.playedAt), W/2, 1480);
+  }
+
+  function drawAge(ctx) {
+    drawBg(ctx, '#f59e0b', '#7c6af5');
+    drawBrand(ctx);
+    const a = data.listeningAge;
+    ctx.textAlign='center';
+    ctx.font='600 48px Inter, sans-serif'; ctx.fillStyle='#8888aa';
+    ctx.fillText('Sua idade musical', W/2, 600);
+    ctx.font='900 150px Inter, sans-serif'; ctx.fillStyle='#f59e0b';
+    ctx.fillText(a.label.toUpperCase(), W/2, 810);
+    ctx.font='500 42px Inter, sans-serif'; ctx.fillStyle='#ffffff';
+    const dec = a.decade;
+    ctx.fillText(`Você vive nos anos ${String(dec).slice(2)}${a.runnerUp?` (com pit stops nos anos ${String(a.runnerUp).slice(2)})`:''}`, W/2, 920);
+    ctx.font='400 36px Inter, sans-serif'; ctx.fillStyle='#8888aa';
+    ctx.fillText('baseado nas décadas das faixas que você mais ouviu', W/2, 1000);
+  }
+
+  function drawStatus(ctx) {
+    drawBg(ctx, '#ec4899', '#7c6af5');
+    drawBrand(ctx);
+    const s = data.soundStatus;
+    ctx.textAlign='center';
+    ctx.font='600 48px Inter, sans-serif'; ctx.fillStyle='#8888aa';
+    ctx.fillText('Seu status sonoro', W/2, 600);
+    ctx.font='italic 900 110px Inter, serif'; ctx.fillStyle='#ec4899';
+    const lines = wrapText(ctx, `“${s.label}”`, W-200);
+    let y=780;
+    for (const l of lines){ ctx.fillText(l, W/2, y); y+=130; }
+    ctx.font='500 44px Inter, sans-serif'; ctx.fillStyle='#ffffff';
+    ctx.fillText(s.desc, W/2, y+40);
+    ctx.font='400 34px Inter, sans-serif'; ctx.fillStyle='#8888aa';
+    ctx.fillText(`${s.repeatRate} plays por faixa · top 1 = ${s.topArtistShare}% do ano`, W/2, y+130);
+  }
+
+  async function drawTopList(ctx, kind) {
+    const conf = {
+      artists: { title:'Seus artistas do ano', items: data.topArtists.map(a=>({name:a.artist, count:a.playCount, thumb:a.thumb, sub:`${a.totalMinutes} min · power ${a.listeningPower}`})), color:'#7c6af5', label:'plays' },
+      tracks:  { title:'Suas faixas do ano',   items: data.topTracks.map(t=>({name:t.title, count:t.playCount, thumb:t.thumb, sub:t.artist})), color:'#1db954', label:'plays' },
+      albums:  { title:'Seus álbuns do ano',   items: data.topAlbums.map(a=>({name:a.title, count:a.playCount, thumb:a.thumb, sub:`${a.artist} · ${a.tracksPlayed}/${a.tracksTotal} faixas`})), color:'#f59e0b', label:'plays' },
+    }[kind];
+    drawBg(ctx, conf.color);
+    drawBrand(ctx);
+    ctx.textAlign='left';
+    ctx.font='800 72px Inter, sans-serif'; ctx.fillStyle='#ffffff';
+    const lines = wrapText(ctx, conf.title, W-160);
+    let y=340;
+    for (const l of lines){ ctx.fillText(l, 80, y); y+=88; }
+    const top5 = conf.items.slice(0,5);
+    const rowH=200, x0=80, w=W-160;
+    for (let i=0;i<top5.length;i++){
+      const it=top5[i], ry=y-20+i*rowH;
+      roundRect(ctx,x0,ry,w,rowH-24,28);
+      ctx.fillStyle='rgba(255,255,255,0.05)'; ctx.fill();
+      roundRect(ctx,x0,ry,w,rowH-24,28);
+      ctx.strokeStyle=conf.color+'44'; ctx.lineWidth=2; ctx.stroke();
+      // rank
+      ctx.font='900 64px Inter'; ctx.textAlign='center';
+      ctx.fillStyle = i===0?conf.color : i<3?'#ffffffaa':'#5a5a78';
+      ctx.fillText(String(i+1), x0+50, ry+118);
+      // thumb
+      if (it.thumb) {
+        const img = await loadImg(it.thumb);
+        if (img) {
+          ctx.save();
+          roundRect(ctx,x0+110,ry+18,140,140,20); ctx.clip();
+          ctx.drawImage(img,x0+110,ry+18,140,140);
+          ctx.restore();
+        }
+      }
+      ctx.textAlign='left';
+      ctx.font='700 44px Inter'; ctx.fillStyle='#ffffff';
+      ctx.fillText(truncate(ctx,it.name,20), x0+280, ry+80);
+      ctx.font='400 32px Inter'; ctx.fillStyle='#8888aa';
+      ctx.fillText(truncate(ctx,it.sub||'',30), x0+280, ry+128);
+      ctx.font='700 36px Inter'; ctx.textAlign='right'; ctx.fillStyle=conf.color;
+      ctx.fillText(shortFmt(it.count), x0+w-40, ry+100);
+    }
+    ctx.textAlign='center';
+    ctx.font='400 32px Inter'; ctx.fillStyle='#5a5a78';
+    ctx.fillText('top 5 de '+year, W/2, y-20+5*rowH+40);
+  }
+
+  function drawReceipts(ctx) {
+    drawBg(ctx, '#38bdf8', '#7c6af5');
+    drawBrand(ctx);
+    const months = data.receipts.months;
+    const max = Math.max(...months, 1);
+    ctx.textAlign='center';
+    ctx.font='800 68px Inter'; ctx.fillStyle='#ffffff';
+    ctx.fillText('Seus recibos', W/2, 400);
+    ctx.font='500 38px Inter'; ctx.fillStyle='#8888aa';
+    ctx.fillText('plays por mês em '+year, W/2, 470);
+    // gráfico de barras
+    const chartTop=580, chartH=760, barGap=18;
+    const n=12, bw=(W-160-(n-1)*barGap)/n, x0=80;
+    months.forEach((v,i)=>{
+      const bh=Math.max((v/max)*chartH, v>0?12:4);
+      const bx=x0+i*(bw+barGap), by=chartTop+chartH-bh;
+      roundRect(ctx,bx,by,bw,bh,10);
+      const g=ctx.createLinearGradient(0,by,0,by+bh);
+      g.addColorStop(0,'#38bdf8'); g.addColorStop(1,'#7c6af5');
+      ctx.fillStyle= v>0?g:'rgba(255,255,255,0.06)'; ctx.fill();
+      ctx.font='400 26px Inter'; ctx.fillStyle='#5a5a78'; ctx.textAlign='center';
+      ctx.fillText(MONTHS[i], bx+bw/2, chartTop+chartH+44);
+      if (i===months.indexOf(max)) {
+        ctx.font='700 30px Inter'; ctx.fillStyle='#38bdf8';
+        ctx.fillText(shortFmt(v), bx+bw/2, by-16);
+      }
+    });
+    // mês destaque
+    const bestM=months.indexOf(max);
+    ctx.textAlign='center';
+    ctx.font='600 44px Inter'; ctx.fillStyle='#ffffff';
+    ctx.fillText(`Pico: ${MONTHS[bestM]} com ${shortFmt(max)} plays`, W/2, 1500);
+  }
+
+  function drawEnd(ctx) {
+    drawBg(ctx, '#1db954', '#7c6af5');
+    drawBrand(ctx);
+    ctx.textAlign='center';
+    ctx.font='900 110px Inter'; ctx.fillStyle='#ffffff';
+    ctx.fillText('É isso!', W/2, 830);
+    ctx.font='500 44px Inter'; ctx.fillStyle='#8888aa';
+    ctx.fillText(`${data.summary.totalPlays} plays · ${data.summary.totalHours} h`, W/2, 920);
+    ctx.font='600 40px Inter'; ctx.fillStyle='#1db954';
+    ctx.fillText('Compartilhe com o botão abaixo ↓', W/2, 1080);
+  }
+
+  // ── Compartilhar (Web Share → Instagram/WhatsApp nativo no celular) ──────
+  async function share() {
+    if (!canvas || sharing) return;
+    sharing = true;
+    try {
+      const blob = await new Promise(res => canvas.toBlob(res, 'image/png'));
+      if (!blob) throw new Error('falha ao gerar PNG');
+      const filename = `sage-wrapped-${STORY_LIST[idx]}-${year}.png`;
+      const file = new File([blob], filename, { type:'image/png' });
+      if (navigator.canShare?.({ files:[file] })) {
+        await navigator.share({
+          files:[file],
+          title:`Sage Wrapped ${year}`,
+          text:`Meu ano em música no Sage Wrapped ${year} 🎧`,
+        });
+        hint = '';
+      } else {
+        // fallback: download + WhatsApp Web com texto
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href=url; a.download=filename;
+        document.body.appendChild(a); a.click(); a.remove();
+        const text = encodeURIComponent(`Meu Sage Wrapped ${year}: ${data.summary.totalHours}h de música, ${data.summary.totalPlays} plays! 🎧`);
+        window.open(`https://web.whatsapp.com/send?text=${text}`,'_blank');
+        hint = 'Imagem baixada — anexe no WhatsApp/Instagram. No celular o compartilhamento é direto.';
+        setTimeout(()=>{ URL.revokeObjectURL(url); hint=''; }, 15000);
+      }
+    } catch (e) {
+      if (e?.name !== 'AbortError') hint = 'Não foi possível compartilhar: '+(e.message||e);
+    } finally { sharing = false; }
+  }
+
+  function download() {
+    if (!canvas) return;
+    canvas.toBlob((blob)=>{
+      if (!blob) return;
+      const url=URL.createObjectURL(blob);
+      const a=document.createElement('a');
+      a.href=url; a.download=`sage-wrapped-${STORY_LIST[idx]}-${year}.png`;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(()=>URL.revokeObjectURL(url), 5000);
+    },'image/png');
+  }
+
+  function onCanvasMount(node) {
+    canvas = node;
+    renderCurrent();
+    return { destroy(){ canvas=null; } };
+  }
+
+  // re-render quando idx muda + reinicia timer
+  $effect(() => {
+    const k = STORY_LIST[idx];
+    void k;
+    if (show && canvas) {
+      renderCurrent();
+      elapsed=0; progress=0;
+      if (!paused) startTimer();
+    }
+  });
+
+  function keyHandler(e) {
+    if (!show) return;
+    if (e.key==='ArrowRight' || e.key===' ') { e.preventDefault(); next(); }
+    else if (e.key==='ArrowLeft') { e.preventDefault(); prev(); }
+    else if (e.key==='Escape') show=false;
+  }
+</script>
+
+<svelte:window onkeydown={keyHandler} />
+
+{#if show && data}
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="fixed inset-0 z-50 flex items-center justify-center" style="background:rgba(0,0,0,0.96)">
+    <button
+      class="absolute top-4 right-4 z-10"
+      onclick={() => (show=false)}
+      style="background:rgba(255,255,255,0.08);border:none;border-radius:12px;color:#fff;font-size:18px;padding:8px 14px;cursor:pointer"
+    >✕</button>
+
+    <!-- frame do story -->
+    <!-- svelte-ignore a11y_click_events_have_key_events -->
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class="relative flex flex-col items-center" style="max-height:100vh">
+
+      <!-- barras de progresso -->
+      <div class="flex gap-1 w-full px-2" style="max-width:360px;margin-bottom:10px">
+        {#each STORY_LIST as _, i}
+          <div class="flex-1 rounded-full overflow-hidden" style="height:3px;background:rgba(255,255,255,0.15)">
+            <div class="h-full rounded-full transition-none" style="width:{i < idx ? 100 : i === idx ? progress*100 : 0}%;background:#fff"></div>
+          </div>
+        {/each}
+      </div>
+
+      <div class="relative" style="border-radius:18px;overflow:hidden;box-shadow:0 30px 100px rgba(0,0,0,0.95)">
+        <canvas
+          bind:this={onCanvasMount}
+          width={W}
+          height={H}
+          style="width:min(92vw, calc(88vh * 0.5625));aspect-ratio:9/16;display:block"
+          onclick={togglePause}
+        ></canvas>
+        <!-- zonas de tap -->
+        <!-- svelte-ignore a11y_click_events_have_key_events -->
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <button class="absolute inset-y-0 left-0" style="width:30%;background:none;border:none;cursor:pointer" onclick={prev} aria-label="anterior"></button>
+        <!-- svelte-ignore a11y_click_events_have_key_events -->
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <button class="absolute inset-y-0 right-0" style="width:30%;background:none;border:none;cursor:pointer" onclick={next} aria-label="próximo"></button>
+      </div>
+
+      <!-- controles -->
+      <div class="flex items-center gap-3" style="margin-top:14px">
+        <button
+          onclick={share}
+          disabled={sharing}
+          style="padding:11px 26px;border-radius:13px;background:linear-gradient(90deg,#7c6af5,#1db954);color:#fff;font-size:14px;font-weight:700;border:none;cursor:pointer;opacity:{sharing?0.6:1}"
+        >{sharing ? 'compartilhando…' : '⬆ Compartilhar'}</button>
+        <button
+          onclick={download}
+          style="padding:11px 18px;border-radius:13px;background:#1e1e2e;color:#aaa;font-size:13px;border:1px solid #2a2a3e;cursor:pointer"
+        >↓ PNG</button>
+        <button
+          onclick={togglePause}
+          style="padding:11px 14px;border-radius:13px;background:#1e1e2e;color:#aaa;font-size:13px;border:1px solid #2a2a3e;cursor:pointer"
+        >{paused ? '▶' : '⏸'}</button>
+      </div>
+
+      {#if hint}
+        <div style="font-size:12px;color:#f59e0b;padding:8px 14px;background:rgba(245,158,11,0.1);border-radius:10px;margin-top:10px;max-width:340px;text-align:center">{hint}</div>
+      {/if}
+
+      <div style="font-size:11px;color:#5a5a78;margin-top:8px">tap nas laterais para navegar · espaço pausa</div>
+    </div>
+  </div>
+{/if}

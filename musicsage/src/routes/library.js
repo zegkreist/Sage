@@ -7,10 +7,11 @@
  *  GET /api/library/recently-played — histórico recente com ratingKey
  *  GET /api/library/mood     — mood do período (day|month) calculado via analysisCache
  *  GET /api/library/curiosidades — fatos curiosos sobre a biblioteca
+ *  GET /api/library/wrapped   — retrospectiva anual estilo Wrapped (stories)
  */
 import { logger } from "../logger.js";
 
-export function libraryRouter(router, { libraryScanner, historyService, metricsService, audioAnalyzer, analysisCache, playlistBuilder, mediaServer, favoritesService }) {
+export function libraryRouter(router, { libraryScanner, historyService, metricsService, audioAnalyzer, analysisCache, playlistBuilder, mediaServer, favoritesService, wrappedService }) {
   router.get("/library/stats", async (_req, res) => {
     // Rescan lazy: garante que não sirva zeros após cold start/falha transitória.
     // O scanner tem TTL + inflight — se o snapshot é recente, é de graça.
@@ -110,6 +111,19 @@ export function libraryRouter(router, { libraryScanner, historyService, metricsS
       const data = await metricsService.getMetrics(period, userId);
       res.json(data);
     } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  router.get("/library/wrapped", async (req, res) => {
+    if (!wrappedService) return res.status(503).json({ error: "WrappedService não disponível" });
+    const userId = req.query.userId ? parseInt(req.query.userId, 10) || null : null;
+    const year   = req.query.year ? parseInt(req.query.year, 10) || new Date().getFullYear() : new Date().getFullYear();
+    try {
+      const data = await wrappedService.getWrapped(userId, year);
+      res.json(data);
+    } catch (err) {
+      logger.error("LIBRARY", `wrapped: ${err.message}`);
       res.status(500).json({ error: err.message });
     }
   });
