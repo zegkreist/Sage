@@ -1,21 +1,22 @@
 version: "3.9"
-  # ── FlareSolverr ─────────────────────────────────────────────────────────
-  # Agora gerenciado em jackett/docker-compose.yml (app separado no ZimaOS).
-  # Mantido aqui apenas como referência; remova se usar o compose separado.
+# ── FlareSolverr ─────────────────────────────────────────────────────────
+# Agora gerenciado em jackett/docker-compose.yml (app separado no ZimaOS).
+# Mantido aqui apenas como referência; remova se usar o compose separado.
 
-  # ── Jackett ──────────────────────────────────────────────────────────────
-  # Agora gerenciado em jackett/docker-compose.yml (app separado no ZimaOS).
-  # Acesse :9117 para configurar indexers e pegar a API Key.
+# ── Jackett ──────────────────────────────────────────────────────────────
+# Agora gerenciado em jackett/docker-compose.yml (app separado no ZimaOS).
+# Acesse :9117 para configurar indexers e pegar a API Key.
 
 
+services:
   musicsage:
-    build:
-      context: .
-      dockerfile: musicsage/Dockerfile
-    image: musicsage:latest
+    # Imagem do Docker Hub (CI builda em tag v*) — sem build local no ZimaOS.
+    # Para dev local: remova o image abaixo e descomente o build.
+    # build:
+    #   context: .
+    #   dockerfile: musicsage/Dockerfile
+    image: zegkreist/musicsage:latest
     container_name: musicsage
-    depends_on:
-      - plex
     ports:
       - "${MUSICSAGE_PORT:-3002}:3002"
     environment:
