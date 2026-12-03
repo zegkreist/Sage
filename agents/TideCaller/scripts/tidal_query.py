@@ -481,7 +481,14 @@ def _rip_major_version(rip_bin: str) -> int:
 
 def _rip_url(rip_bin: str, url: str, quality: int, env: dict, major_ver: int,
              download_dir: str) -> subprocess.CompletedProcess:
-    """Executa 'rip url [...] <url>' e retorna o CompletedProcess."""
+    """Executa 'rip url [...] <url>' e retorna o CompletedProcess.
+
+    A detecção de versão (major_ver) pode errar sob corrida (ex.: N jobs
+    simultâneos chamando 'rip --version' enquanto o rip migra o config —
+    subprocess falha → default 1 → --ignore-db no v2 → "No such option").
+    Por isso, além da detecção, há fallback: se o rip rejeitar --ignore-db,
+    re-executa com a linha v2 (qualidade/pasta vêm do config.toml).
+    """
     if major_ver == 1:
         # v1.x: suporta --max-quality, --ignore-db, --directory
         cmd = [rip_bin, "url", "--ignore-db",
@@ -490,7 +497,13 @@ def _rip_url(rip_bin: str, url: str, quality: int, env: dict, major_ver: int,
     else:
         # v2.x: qualidade e pasta via config.toml; não suporta --ignore-db
         cmd = [rip_bin, "url", url]
-    return subprocess.run(cmd, cwd=str(AGENT_DIR), env=env, capture_output=True, text=True)
+    r = subprocess.run(cmd, cwd=str(AGENT_DIR), env=env, capture_output=True, text=True)
+    combined = (r.stderr or "") + (r.stdout or "")
+    if r.returncode != 0 and "--ignore-db" in cmd and "ignore-db" in combined:
+        # rip v2 rejeitou a flag — re-executa sem ela (major_ver errado na detecção)
+        r = subprocess.run([rip_bin, "url", url],
+                           cwd=str(AGENT_DIR), env=env, capture_output=True, text=True)
+    return r
 
 
 def _fetch_album(session, album_id: str):
