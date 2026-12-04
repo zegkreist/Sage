@@ -52,7 +52,8 @@
     "webtorrent": "^2.4.1"
   },
   "overrides": {
-    "uint8-util": "2.2.6"
+    "uint8-util": "2.2.6",
+    "fs-native-extensions": "1.5.5"
   },
-  "_comment": "overrides.uint8-util: 2.3.x mudou arr2hex para Buffer.from(data.buffer, ...), que lança ERR_INVALID_ARG_TYPE quando recebe string. webtorrent 2.7.0-2.8.5 chama arr2hex(parsedTorrent.infoHash), que É string -> TODO client.add() morre em Torrent._onTorrentId como unhandled rejection. 2.2.6 não lança. Remover o pin só depois de confirmar que a combinação instalada baixa um magnet de verdade."
+  "_comment": "overrides.uint8-util: 2.3.x mudou arr2hex para Buffer.from(data.buffer, ...), que lança ERR_INVALID_ARG_TYPE quando recebe string. webtorrent 2.7.0-2.8.5 chama arr2hex(parsedTorrent.infoHash), que É string -> TODO client.add() morre em Torrent._onTorrentId como unhandled rejection. 2.2.6 não lança. Remover o pin só depois de confirmar que a combinação instalada baixa um magnet de verdade. || overrides.fs-native-extensions: 1.6.0 (30/11/2026) segfaulta o PRELOAD do .node linux-x64 no node 20 (exit 139 na carga do módulo, antes de qualquer download) via webtorrent → fs-chunk-store → random-access-file. Reproduzido isoladamente; 1.5.5 e anteriores carregam e funcionam. Remover o pin só depois de subir a base pra node >= 22 ou de o upstream corrigir."
 }
