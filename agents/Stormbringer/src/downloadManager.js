@@ -232,6 +232,10 @@ class DownloadManager extends EventEmitter {
         torrentInfo.status = "downloading";
         this._log("info", `Metadados recebidos: "${torrent.name}" (${this.formatBytes(torrent.length)})`);
         this.saveState();
+        // A promise resolve nos METADADOS, não no 'done' — o download continua
+        // assincronamente e o fim real é sinalizado pelo evento "completed"
+        // deste EventEmitter (ver torrent.on("done") abaixo). Chamadores que
+        // precisam esperar a conclusão devem escutar "completed".
         resolve(torrentInfo);
       });
 

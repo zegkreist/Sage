@@ -194,6 +194,25 @@ async function getDmInstance() {
   return _dmInstance;
 }
 
+// ── TorrentBatchService — jobs multi-item do Stormbringer (disparo direto) ──
+let _torrentBatch = null;
+async function getTorrentBatch() {
+  if (!_torrentBatch) {
+    const dm = await getDmInstance();
+    const { default: TorrentBatchService } = await import("../services/TorrentBatchService.js");
+    _torrentBatch = new TorrentBatchService(dm, {
+      log: (level, msg) => logger[level]("STORMBRINGER", msg),
+      onItemDone: (hermesId, detail, source) => _resolveHermes(hermesId, detail, source),
+    });
+    // Eventos do DownloadManager → atualização por infoHash do job certo
+    dm.on("completed", (ti) => { if (ti?.infoHash) _torrentBatch.markCompletedByHash(ti.infoHash); });
+    dm.on("error", ({ torrentInfo, error } = {}) => {
+      if (torrentInfo?.infoHash) _torrentBatch.markErrorByHash(torrentInfo.infoHash, error);
+    });
+  }
+  return _torrentBatch;
+}
+
 // Ponte para o canal do Hermes — preenchida por toolsRouter(). Fica no escopo
 // de módulo porque o singleton do DownloadManager nasce fora do router.
 let _resolveHermes = () => {};
@@ -884,6 +903,58 @@ export function toolsRouter(router, { hermesInbox } = {}) {
       logger.error("SERVER", `Stormbringer media download error: ${err.message} | magnet_start=${String(magnet).slice(0, 120)}`);
       res.status(500).json({ error: err.message });
     }
+  });
+
+  // ── POST /api/tools/stormbringer/batch/download ──────────────────────────
+  // Disparo direto em lote (sem aprovação no card) — o Hermes analisa os
+  // resultados torrent a torrent e manda só os que escolheu.
+  // Body: { label, type: "music"|"movie"|"series", hermesId?,
+  //         items: [{ title, magnet | link, label? }, ...] }
+  // Retorna 202 com jobId; acompanhar em GET /tools/stormbringer/batch/:jobId
+  router.post("/tools/stormbringer/batch/download", async (req, res) => {
+    const { label, type, items, hermesId = null } = req.body || {};
+    try {
+      // Instancia cedo para validar ids/magnets inválidos antes do 202
+      const batch = await getTorrentBatch();
+      const job = batch.createJob({ label, type, items, hermesId });
+      logger.info("SERVER", `Stormbringer batch aceito: "${job.label}" — ${job.items.length} item(ns), type=${type}${hermesId ? `, hermesId=${hermesId}` : ""}`);
+      res.status(202).json({ jobId: job.jobId, items: job.items.length, status: job.status });
+    } catch (err) {
+      logger.error("SERVER", `Stormbringer batch error: ${err.message}`);
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // ── GET /api/tools/stormbringer/batch — lista todos os jobs em lote ──────
+  router.get("/tools/stormbringer/batch", async (_req, res) => {
+    const batch = await getTorrentBatch();
+    res.json({ jobs: batch.listJobs() });
+  });
+
+  // ── GET /api/tools/stormbringer/batch/:jobId — estado + progresso ao vivo ─
+  router.get("/tools/stormbringer/batch/:jobId", async (req, res) => {
+    const batch = await getTorrentBatch();
+    const job = batch.getJob(req.params.jobId);
+    if (!job) return res.status(404).json({ error: "Job não encontrado" });
+    res.json(job);
+  });
+
+  // ── POST /api/tools/stormbringer/batch/:jobId/cancel ─────────────────────
+  router.post("/tools/stormbringer/batch/:jobId/cancel", async (req, res) => {
+    const batch = await getTorrentBatch();
+    const result = batch.cancelJob(req.params.jobId);
+    if (!result) return res.status(404).json({ error: "Job não encontrado" });
+    if (!result.ok) return res.status(409).json({ error: result.reason });
+    res.json({ ok: true });
+  });
+
+  // ── POST /api/tools/stormbringer/batch/:jobId/retry ──────────────────────
+  router.post("/tools/stormbringer/batch/:jobId/retry", async (req, res) => {
+    const batch = await getTorrentBatch();
+    const result = batch.retryJob(req.params.jobId);
+    if (!result) return res.status(404).json({ error: "Job não encontrado" });
+    if (!result.ok) return res.status(409).json({ error: result.reason });
+    res.json({ ok: true, retried: result.retried });
   });
 
   // ── DELETE /api/tools/stormbringer/download/:infoHash ────────────────────
